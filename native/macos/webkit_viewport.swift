@@ -8,16 +8,22 @@ import zlib
 
 // Serves the page from memory and files below the read root from disk, so
 // nothing is written next to the document. Pages loaded from a custom scheme
-// cannot read file:// URLs at all.
+// cannot read file:// URLs at all. The bundled font is served from memory at a
+// reserved host, so the page does not have to embed it.
 final class PageSchemeHandler: NSObject, WKURLSchemeHandler {
+    static let fontHost = "doctty-assets"
+    static let fontPath = "/fonts/MonaSansVF.woff2"
+
     private let pagePath: String
     private var html: Data
+    let font: Data
     // The directory the helper actually enforces; reported in `ready`.
     let readRoot: String?
 
-    init(pagePath: String, html: Data, readRoot: String) {
+    init(pagePath: String, html: Data, font: Data, readRoot: String) {
         self.pagePath = pagePath
         self.html = html
+        self.font = font
         self.readRoot = PageSchemeHandler.realPath(readRoot)
     }
 
@@ -45,15 +51,30 @@ final class PageSchemeHandler: NSObject, WKURLSchemeHandler {
     func webView(_ webView: WKWebView, start task: WKURLSchemeTask) {
         guard let url = task.request.url else { return }
         let path = url.path
-        let body: Data?
-        let mimeType: String
-        if path == pagePath {
-            body = html
-            mimeType = "text/html"
-        } else {
-            body = readableFile(path)
-            mimeType = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType
-                ?? "application/octet-stream"
+        var body: Data?
+        var mimeType = "application/octet-stream"
+        // `url.host` is nil both without an authority and for a host Foundation
+        // cannot decode (e.g. "%FF"); only the first is the file-read path.
+        let rawHost = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .percentEncodedHost ?? ""
+        switch url.host ?? (rawHost.isEmpty ? "" : "\u{0}undecodable") {
+        case "", "localhost":
+            if path == pagePath {
+                body = html
+                mimeType = "text/html"
+            } else {
+                body = readableFile(path)
+                mimeType = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType
+                    ?? mimeType
+            }
+        case PageSchemeHandler.fontHost:
+            if url.user == nil, url.password == nil, url.port == nil,
+               path == PageSchemeHandler.fontPath, !font.isEmpty {
+                body = font
+                mimeType = "font/woff2"
+            }
+        default:
+            break
         }
         guard let body else {
             task.didFailWithError(URLError(.fileDoesNotExist))
@@ -72,6 +93,7 @@ final class PageSchemeHandler: NSObject, WKURLSchemeHandler {
 
 final class ViewportRunner: NSObject, WKNavigationDelegate {
     private let pageURL: URL
+    private let scheme: String
     private let outputURL: URL
     private var width: CGFloat
     private var height: CGFloat
@@ -98,6 +120,7 @@ final class ViewportRunner: NSObject, WKNavigationDelegate {
         width: CGFloat, height: CGFloat, pixelWidth: CGFloat
     ) {
         self.pageURL = pageURL
+        self.scheme = scheme
         self.handler = handler
         self.outputURL = outputURL
         self.width = width
@@ -180,15 +203,45 @@ final class ViewportRunner: NSObject, WKNavigationDelegate {
             self.loaded = true
             self.loadPhase = "loaded"
             if generation == 0 {
-                self.emit([
-                    "kind": "ready", "height": self.documentHeight,
-                    "readRoot": self.handler.readRoot.map { $0 as Any } ?? NSNull(),
-                ])
+                self.checkBundledFont(generation: generation) { fontError in
+                    self.emit([
+                        "kind": "ready", "height": self.documentHeight,
+                        "readRoot": self.handler.readRoot.map { $0 as Any } ?? NSNull(),
+                        "fontBytes": self.handler.font.count,
+                        "fontError": fontError,
+                    ])
+                }
             } else {
                 self.reloadPending = false
                 self.emit(["kind": "reloaded", "height": self.documentHeight])
             }
         }
+    }
+
+    // Asks WebKit to load the reserved font URL through a face of its own, so the
+    // page's own faces cannot change the answer. Calls `completion` at most once:
+    // for the check's result, or for `true` (error) after 5 s, whichever is first.
+    private func checkBundledFont(generation: Int, completion: @escaping (Bool) -> Void) {
+        var finished = false
+        func finish(_ fontError: Bool) {
+            guard !finished, generation == self.generation else { return }
+            finished = true
+            completion(fontError)
+        }
+        let url = "\(scheme)://\(PageSchemeHandler.fontHost)\(PageSchemeHandler.fontPath)"
+        let body = """
+        await new FontFace("doctty-bundled-font-check", "url('\(url)')").load(); return true;
+        """
+        webView.callAsyncJavaScript(body, arguments: [:], in: nil, in: .page) { result in
+            if case .success(let value) = result,
+               CFGetTypeID(value as CFTypeRef) == CFBooleanGetTypeID(),
+               (value as? Bool) == true {
+                finish(false)
+            } else {
+                finish(true)
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { finish(true) }
     }
 
     func handle(_ request: [String: Any]) {
@@ -566,13 +619,15 @@ final class ViewportRunner: NSObject, WKNavigationDelegate {
 }
 
 let args = CommandLine.arguments
-// The page HTML arrives as the first stdin line: {"html": "..."}.
-func readPageHTML() -> Data? {
+// The first stdin line is {"html": "...", "font": "<base64>"}. A missing or
+// undecodable font becomes empty bytes; `ready` reports the outcome.
+func readPageHTML() -> (html: Data, font: Data)? {
     guard let line = readLine(),
           let page = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any],
           let html = page["html"] as? String
     else { return nil }
-    return Data(html.utf8)
+    let font = (page["font"] as? String).flatMap { Data(base64Encoded: $0) } ?? Data()
+    return (Data(html.utf8), font)
 }
 
 guard args.count == 8,
@@ -580,7 +635,7 @@ guard args.count == 8,
       let pixelWidth = Double(args[7]),
       width > 0, height > 0, pixelWidth >= 0,
       let handler = readPageHTML().map({
-          PageSchemeHandler(pagePath: args[2], html: $0, readRoot: args[3])
+          PageSchemeHandler(pagePath: args[2], html: $0.html, font: $0.font, readRoot: args[3])
       })
 else {
     fputs("usage: webkit_viewport.swift SCHEME PAGE_PATH READ_ROOT OUTPUT WIDTH HEIGHT PIXEL_WIDTH\n", stderr)
