@@ -2,7 +2,7 @@ use doctty::{
     cli::Theme,
     core::config::MermaidMode,
     render::{
-        github_html::{build_github_html, build_github_page},
+        github_html::{MONA_SANS_URL, build_github_html, build_github_page},
         markdown::parse_document,
     },
 };
@@ -163,7 +163,7 @@ fn github_html_uses_github_dark_token_colors_for_code_fences() {
 }
 
 #[test]
-fn github_html_embeds_github_font_faces_for_snapshot_rendering() {
+fn github_html_references_bundled_font_by_reserved_url_without_embedding_it() {
     let html = build_github_html(
         "# Title\n",
         std::path::Path::new("."),
@@ -173,7 +173,8 @@ fn github_html_embeds_github_font_faces_for_snapshot_rendering() {
     .unwrap_or_else(|error| panic!("html should render: {error}"));
 
     assert!(html.contains("font-family: 'Mona Sans VF'"));
-    assert!(html.contains("data:font/woff2;base64,"));
+    assert_eq!(html.matches(MONA_SANS_URL).count(), 2);
+    assert!(!html.contains("data:font/woff2"));
 }
 
 #[test]
@@ -192,8 +193,11 @@ fn github_html_uses_embedded_github_font_stacks() {
     assert!(html.contains(
         r#"font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono","#
     ));
-    assert!(html.contains(r#"src: url('data:font/woff2;base64,"#));
-    assert!(html.contains(r#"format('woff2')"#));
+    assert_eq!(
+        html.matches(&format!("src: url('{MONA_SANS_URL}') format('woff2');"))
+            .count(),
+        2
+    );
 }
 
 #[test]

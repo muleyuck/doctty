@@ -1,7 +1,11 @@
 use std::path::Path;
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+use crate::render::github_html::{MONA_SANS_URL, mona_sans_woff2};
+
 use super::{
-    SnapshotDiagnostics,
+    SnapshotDiagnostics, inline_bundled_font,
     paths::{cleanup_workspace, create_workspace, snapshot_asset_root},
 };
 
@@ -121,4 +125,51 @@ fn cleanup_workspace_removes_empty_doctty_webkit_parent() {
         "empty .doctty-webkit parent should be removed"
     );
     let _ = std::fs::remove_dir_all(base);
+}
+
+fn font_declaration(src: &str) -> String {
+    format!("src: url('{src}') format('woff2');")
+}
+
+#[test]
+fn inline_bundled_font_replaces_reserved_url_in_head_style_only() {
+    let declaration = font_declaration(MONA_SANS_URL);
+    let html = format!(
+        "<html><head><style>@font-face {{ {declaration} }}\n@font-face {{ {declaration} }}</style></head>\
+         <body><pre><code>{declaration}</code></pre></body></html>"
+    );
+
+    let inlined = inline_bundled_font(&html);
+
+    let data_declaration = font_declaration(&format!(
+        "data:font/woff2;base64,{}",
+        STANDARD.encode(mona_sans_woff2())
+    ));
+    let (head, body) = inlined.split_once("</head>").unwrap_or_else(|| {
+        panic!("head should be preserved");
+    });
+    assert_eq!(head.matches(&data_declaration).count(), 2);
+    assert!(!head.contains(MONA_SANS_URL));
+    assert_eq!(
+        body,
+        format!("<body><pre><code>{declaration}</code></pre></body></html>")
+    );
+}
+
+#[test]
+fn inline_bundled_font_leaves_document_without_reserved_url_unchanged() {
+    let html = "<html><head><style>body { margin: 0; }</style></head><body></body></html>";
+
+    assert_eq!(inline_bundled_font(html), html);
+}
+
+#[test]
+fn inline_bundled_font_ignores_style_quoted_in_body_when_head_has_none() {
+    let declaration = font_declaration(MONA_SANS_URL);
+    let html = format!(
+        "<html><head><meta charset=\"utf-8\" /></head>\
+         <body><textarea><style>{declaration}</style></textarea></body></html>"
+    );
+
+    assert_eq!(inline_bundled_font(&html), html);
 }

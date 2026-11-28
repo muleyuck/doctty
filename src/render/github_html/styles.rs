@@ -1,6 +1,5 @@
 use std::{path::Path, sync::OnceLock};
 
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use comrak::plugins::syntect::{SyntectAdapter, SyntectAdapterBuilder};
 
 use super::postprocess::HTML_SOURCE_CLASS;
@@ -63,13 +62,11 @@ pub fn mona_sans_woff2() -> &'static [u8] {
 }
 
 fn font_face_css() -> String {
-    let mona_sans_url = font_data_url(mona_sans_woff2());
-
     format!(
         r#"
 @font-face {{
   font-family: 'Mona Sans VF';
-  src: url('{mona_sans_url}') format('woff2');
+  src: url('{MONA_SANS_URL}') format('woff2');
   font-weight: 200 900;
   font-stretch: 75% 125%;
   font-style: normal;
@@ -78,7 +75,7 @@ fn font_face_css() -> String {
 
 @font-face {{
   font-family: 'Mona Sans VF';
-  src: url('{mona_sans_url}') format('woff2');
+  src: url('{MONA_SANS_URL}') format('woff2');
   font-weight: 200 900;
   font-stretch: 75% 125%;
   font-style: italic;
@@ -86,10 +83,6 @@ fn font_face_css() -> String {
 }}
 "#
     )
-}
-
-fn font_data_url(bytes: &[u8]) -> String {
-    format!("data:font/woff2;base64,{}", STANDARD.encode(bytes))
 }
 
 fn path_url(path: &Path) -> String {
