@@ -22,6 +22,7 @@ mod styles;
 #[cfg(test)]
 mod tests;
 
+pub use self::styles::{MONA_SANS_URL, mona_sans_woff2};
 use self::{
     mermaid::replace_mermaid_code_blocks,
     postprocess::{

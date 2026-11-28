@@ -56,8 +56,14 @@ pub(super) fn syntax_adapter(theme: Theme) -> &'static SyntectAdapter {
     }
 }
 
+pub const MONA_SANS_URL: &str = "doctty-file://doctty-assets/fonts/MonaSansVF.woff2";
+
+pub fn mona_sans_woff2() -> &'static [u8] {
+    include_bytes!("../assets/fonts/MonaSansVF.woff2")
+}
+
 fn font_face_css() -> String {
-    let mona_sans_url = font_data_url(include_bytes!("../assets/fonts/MonaSansVF.woff2"));
+    let mona_sans_url = font_data_url(mona_sans_woff2());
 
     format!(
         r#"
