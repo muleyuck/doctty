@@ -2704,25 +2704,6 @@ mod renderer_viewer {
                 launch_helper(&page, &output, width, height, pixel_width)?
             };
             last_geometry = Some((columns, rows, pixel_width));
-            // DOM metrics and preview coordinates must be regenerated after
-            // WebKit's CSS reflow, even though the WKWebView process is reused.
-            let outline_reply = if hybrid {
-                Some(helper.request(&json!({"type": "outline"}))?)
-            } else {
-                None
-            };
-            let outline = match outline_reply {
-                Some(ref value) if !hybrid_image => Some(parse_outline(value)?),
-                Some(_) => Some(Vec::new()),
-                None => None,
-            };
-            let scene = if hybrid_image {
-                Some(parse_preview_scene(
-                    outline_reply.as_ref().context("missing DOM outline")?,
-                )?)
-            } else {
-                None
-            };
             let geometry = helper.request(&json!({"type": "dimensions"}))?;
             if geometry["kind"] != "dimensions" {
                 bail!("unexpected WebKit dimensions reply: {geometry}");
@@ -2752,6 +2733,27 @@ mod renderer_viewer {
             // New placement is now complete. Old cached image bytes may be freed.
             clear_session_images_except(initial_id)?;
             let active = cached.context("initial snapshot did not create a cache")?;
+            // DOM metrics and preview coordinates must be regenerated after
+            // WebKit's CSS reflow, even though the WKWebView process is reused.
+            // Only the scroll preview reads them, so the first frame does not
+            // wait for them; their y values are document coordinates.
+            let outline_reply = if hybrid {
+                Some(helper.request(&json!({"type": "outline"}))?)
+            } else {
+                None
+            };
+            let outline = match outline_reply {
+                Some(ref value) if !hybrid_image => Some(parse_outline(value)?),
+                Some(_) => Some(Vec::new()),
+                None => None,
+            };
+            let scene = if hybrid_image {
+                Some(parse_preview_scene(
+                    outline_reply.as_ref().context("missing DOM outline")?,
+                )?)
+            } else {
+                None
+            };
             if std::mem::take(&mut reloaded) {
                 match drain_input_after_reload()? {
                     QueuedInput::Quit => return Ok(()),
