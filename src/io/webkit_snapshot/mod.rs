@@ -50,6 +50,41 @@ pub fn compiled_renderer_read_root(
     Ok(root)
 }
 
+/// Replaces the reserved bundled-font URL with a data URL, but only inside the
+/// head `<style>` element, so document text that quotes the declaration is untouched.
+/// The snapshot path loads the page with `loadFileURL`, which has no scheme handler.
+#[cfg(any(target_os = "macos", test))]
+fn inline_bundled_font(html: &str) -> String {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+    use crate::render::github_html::{MONA_SANS_URL, mona_sans_woff2};
+
+    let Some(head_end) = html.find("</head>") else {
+        return html.to_string();
+    };
+    let Some(start) = html[..head_end]
+        .find("<style>")
+        .map(|index| index + "<style>".len())
+    else {
+        return html.to_string();
+    };
+    let Some(length) = html[start..head_end].find("</style>") else {
+        return html.to_string();
+    };
+    let end = start + length;
+    let reserved = format!("src: url('{MONA_SANS_URL}') format('woff2');");
+    let inlined = format!(
+        "src: url('data:font/woff2;base64,{}') format('woff2');",
+        STANDARD.encode(mona_sans_woff2())
+    );
+    format!(
+        "{}{}{}",
+        &html[..start],
+        html[start..end].replace(&reserved, &inlined),
+        &html[end..]
+    )
+}
+
 #[cfg(target_os = "macos")]
 pub fn render_html_to_png(
     html: &str,
@@ -67,7 +102,8 @@ pub fn render_html_to_png(
     let output_path = workspace.join("snapshot.png");
     let report_path = workspace.join("snapshot-report.json");
 
-    fs::write(&html_path, html).context("failed to write html snapshot input")?;
+    fs::write(&html_path, inline_bundled_font(html))
+        .context("failed to write html snapshot input")?;
     fs::write(&script_path, SWIFT_SNAPSHOT_SCRIPT)
         .context("failed to write swift snapshot helper")?;
     let output = Command::new("swift")

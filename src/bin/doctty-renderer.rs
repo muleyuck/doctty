@@ -25,7 +25,7 @@ mod renderer_viewer {
         path::{Path, PathBuf},
         process::{Child, Command, Stdio},
         sync::{
-            Arc, Mutex,
+            Arc, Mutex, OnceLock,
             atomic::{AtomicU64, Ordering},
             mpsc::{self, Receiver, Sender, TryRecvError},
         },
@@ -46,7 +46,7 @@ mod renderer_viewer {
         cli::Theme,
         core::config::MermaidMode,
         io::browser,
-        render::github_html::{GithubPage, build_github_page},
+        render::github_html::{GithubPage, build_github_page, mona_sans_woff2},
     };
     use serde_json::{Value, json};
 
@@ -531,6 +531,30 @@ mod renderer_viewer {
         }
     }
 
+    // The font is the same for every launch, so encode it once.
+    fn bundled_font_base64() -> &'static str {
+        static ENCODED: OnceLock<String> = OnceLock::new();
+        ENCODED.get_or_init(|| STANDARD.encode(mona_sans_woff2()))
+    }
+
+    // Validates the first reply of every helper launch. A helper that did not
+    // load the bundled font would render pages whose CSS points at it in a
+    // fallback face, so it fails the launch instead.
+    fn check_ready(ready: &Value) -> Result<()> {
+        if ready["kind"] != "ready" {
+            bail!("expected WebKit readiness response: {ready}");
+        }
+        let expected = mona_sans_woff2().len() as u64;
+        if ready["fontBytes"].as_u64() != Some(expected)
+            || ready.get("fontError").is_some_and(|flag| *flag != false)
+        {
+            bail!(
+                "WebKit helper did not load the bundled font (expected {expected} bytes): {ready}"
+            );
+        }
+        Ok(())
+    }
+
     impl SwiftProcess {
         fn start(
             page: &WebKitPage,
@@ -591,7 +615,11 @@ mod renderer_viewer {
                 .spawn()
                 .context("unable to start Swift WebKit helper")?;
             let mut input = child.stdin.take().context("missing Swift stdin")?;
-            writeln!(input, "{}", json!({ "html": page.html }))?;
+            writeln!(
+                input,
+                "{}",
+                json!({ "html": page.html, "font": bundled_font_base64() })
+            )?;
             input.flush()?;
             let output = BufReader::new(child.stdout.take().context("missing Swift stdout")?);
             let (sender, replies) = mpsc::channel();
@@ -620,9 +648,7 @@ mod renderer_viewer {
         // Rust record a root the helper does not enforce.
         fn await_ready(&mut self) -> Result<()> {
             let ready = self.response()?;
-            if ready["kind"] != "ready" {
-                bail!("expected WebKit readiness response: {ready}");
-            }
+            check_ready(&ready)?;
             self.resolved_root = ready["readRoot"].as_str().map(PathBuf::from);
             Ok(())
         }
@@ -2606,6 +2632,14 @@ mod renderer_viewer {
         Ok((exit, swift))
     }
 
+    // The non-tiled launch step: the first reply must pass the same check as
+    // a tiled launch. The helper is dropped, and so reaped, on rejection.
+    fn accept_ready(mut helper: SwiftProcess) -> Result<(SwiftProcess, Value)> {
+        let ready = helper.response()?;
+        check_ready(&ready)?;
+        Ok((helper, ready))
+    }
+
     fn launch_helper(
         page: &WebKitPage,
         output: &Path,
@@ -2863,7 +2897,7 @@ mod renderer_viewer {
         let width = u32::from(cols).saturating_mul(8);
         let height = u32::from(rows).saturating_mul(16);
         eprintln!("Starting persistent WKWebView (initial Swift compilation may take time)...");
-        let mut swift = SwiftProcess::start(
+        let (mut swift, ready) = accept_ready(SwiftProcess::start(
             &page,
             &output,
             width,
@@ -2874,11 +2908,7 @@ mod renderer_viewer {
                 terminal_pixel_width(),
                 pane_image_budget_bytes(std::env::var_os("HERDR_ENV").as_deref()),
             ),
-        )?;
-        let ready = swift.response()?;
-        if ready["kind"] != "ready" {
-            bail!("expected WebKit readiness response: {ready}");
-        }
+        )?)?;
 
         let _session = TerminalSession::enter()?;
         let mut cache = None;
@@ -3168,23 +3198,35 @@ mod renderer_viewer {
             Missing,
         }
 
-        // A stand-in for the Swift helper: answers the first line (the page)
-        // with `ready`, then runs `after_ready` with stdin and stdout attached.
-        fn fake_helper_reporting(
-            page: &WebKitPage,
-            root: ReadyRoot,
-            after_ready: &str,
-        ) -> Result<SwiftProcess> {
+        // The `ready` a helper that loaded the bundled font sends.
+        fn ready_json(page: &WebKitPage, root: ReadyRoot) -> Result<Value> {
             let read_root = match root {
                 ReadyRoot::PageRoot => Some(fs::canonicalize(&page.read_root)?),
                 ReadyRoot::Other(path) => Some(PathBuf::from(path)),
                 ReadyRoot::Missing => None,
             };
-            let ready = json!({"kind": "ready", "height": 100, "readRoot": read_root});
+            Ok(json!({
+                "kind": "ready",
+                "height": 100,
+                "readRoot": read_root,
+                "fontBytes": mona_sans_woff2().len(),
+                "fontError": false,
+            }))
+        }
+
+        // A stand-in for the Swift helper: runs `before_ready` with the first
+        // line (the page) in `$first`, answers it with `ready`, then runs
+        // `after_ready` with stdin and stdout attached.
+        fn fake_helper_replying(
+            page: &WebKitPage,
+            ready: &Value,
+            before_ready: &str,
+            after_ready: &str,
+        ) -> Result<SwiftProcess> {
             let mut command = Command::new("/bin/sh");
-            command
-                .arg("-c")
-                .arg(format!("read first; echo '{ready}'; {after_ready}"));
+            command.arg("-c").arg(format!(
+                "read first; {before_ready}; echo '{ready}'; {after_ready}"
+            ));
             let mut helper = SwiftProcess::spawn(
                 command,
                 page,
@@ -3198,8 +3240,139 @@ mod renderer_viewer {
             Ok(helper)
         }
 
+        fn fake_helper_reporting(
+            page: &WebKitPage,
+            root: ReadyRoot,
+            after_ready: &str,
+        ) -> Result<SwiftProcess> {
+            fake_helper_replying(page, &ready_json(page, root)?, ":", after_ready)
+        }
+
         fn fake_helper(page: &WebKitPage, after_ready: &str) -> Result<SwiftProcess> {
             fake_helper_reporting(page, ReadyRoot::PageRoot, after_ready)
+        }
+
+        // Whether a process whose pid the fake helper recorded is gone. A
+        // zombie still answers `kill -0`, so this also proves it was reaped.
+        fn process_is_gone(pid_file: &Path) -> Result<bool> {
+            let pid = fs::read_to_string(pid_file)?;
+            Ok(!Command::new("kill")
+                .args(["-0", pid.trim()])
+                .stderr(Stdio::null())
+                .status()?
+                .success())
+        }
+
+        #[test]
+        fn first_message_carries_the_bundled_font_as_base64() -> Result<()> {
+            let dir = tempfile::tempdir()?;
+            let log = dir.path().join("first.log");
+            let page = test_page(dir.path());
+            let _helper = fake_helper_replying(
+                &page,
+                &ready_json(&page, ReadyRoot::PageRoot)?,
+                &format!("printf '%s\\n' \"$first\" > '{}'", log.display()),
+                "sleep 5",
+            )?;
+            let first: Value = serde_json::from_str(fs::read_to_string(&log)?.trim())?;
+            assert_eq!(first["html"], "<p>x</p>");
+            let font = STANDARD.decode(first["font"].as_str().context("font is a string")?)?;
+            assert_eq!(font, mona_sans_woff2());
+            Ok(())
+        }
+
+        #[test]
+        fn launch_accepts_ready_with_the_font_length_and_no_font_error_field() -> Result<()> {
+            let dir = tempfile::tempdir()?;
+            let page = test_page(dir.path());
+            let mut ready = ready_json(&page, ReadyRoot::PageRoot)?;
+            ready.as_object_mut().context("object")?.remove("fontError");
+            fake_helper_replying(&page, &ready, ":", "sleep 5")?;
+            Ok(())
+        }
+
+        #[test]
+        fn launch_rejects_a_ready_that_did_not_load_the_font_and_reaps_the_helper() -> Result<()> {
+            let dir = tempfile::tempdir()?;
+            let page = test_page(dir.path());
+            let good = ready_json(&page, ReadyRoot::PageRoot)?;
+            let with = |key: &str, value: Option<Value>| {
+                let mut ready = good.clone();
+                if let Some(fields) = ready.as_object_mut() {
+                    match value {
+                        Some(value) => fields.insert(key.to_owned(), value),
+                        None => fields.remove(key),
+                    };
+                }
+                ready
+            };
+            let length = mona_sans_woff2().len();
+            let cases = [
+                ("fontBytes missing", with("fontBytes", None)),
+                (
+                    "fontBytes one short",
+                    with("fontBytes", Some(json!(length - 1))),
+                ),
+                (
+                    "fontBytes one over",
+                    with("fontBytes", Some(json!(length + 1))),
+                ),
+                (
+                    "fontBytes not a number",
+                    with("fontBytes", Some(json!("x"))),
+                ),
+                ("fontError true", with("fontError", Some(json!(true)))),
+                ("fontError null", with("fontError", Some(json!(null)))),
+                ("fontError string", with("fontError", Some(json!("true")))),
+                ("fontError number", with("fontError", Some(json!(0)))),
+                ("fontError object", with("fontError", Some(json!({})))),
+            ];
+            for (name, ready) in cases {
+                let pid_file = dir.path().join("pid");
+                let Err(error) = fake_helper_replying(
+                    &page,
+                    &ready,
+                    &format!("echo $$ > '{}'", pid_file.display()),
+                    "sleep 5",
+                ) else {
+                    panic!("{name}: launch should fail");
+                };
+                assert!(
+                    error.to_string().contains("bundled font"),
+                    "{name}: {error}"
+                );
+                assert!(process_is_gone(&pid_file)?, "{name}: helper still running");
+            }
+            Ok(())
+        }
+
+        #[test]
+        fn non_tiled_launch_fails_and_reaps_the_helper_on_a_rejected_ready() -> Result<()> {
+            let dir = tempfile::tempdir()?;
+            let page = test_page(dir.path());
+            let pid_file = dir.path().join("pid");
+            let mut ready = ready_json(&page, ReadyRoot::PageRoot)?;
+            ready["fontBytes"] = json!(mona_sans_woff2().len() - 1);
+            let mut command = Command::new("/bin/sh");
+            command.arg("-c").arg(format!(
+                "read first; echo $$ > '{}'; echo '{ready}'; sleep 5",
+                pid_file.display()
+            ));
+            let helper = SwiftProcess::spawn(
+                command,
+                &page,
+                Path::new("/unused"),
+                80,
+                24,
+                0,
+                Duration::from_millis(500),
+            )?;
+            let Err(error) = accept_ready(helper) else {
+                panic!("a rejected ready should fail the non-tiled launch");
+            };
+            assert!(error.to_string().contains("bundled font"), "{error}");
+            assert!(process_is_gone(&pid_file)?, "helper still running");
+            Ok(())
         }
 
         fn echo_reply(log: &Path, reply: &str) -> String {
