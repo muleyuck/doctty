@@ -114,7 +114,7 @@ doctty there; use `PageUp` or `Ctrl-u` instead.
 - **Terminal**: [Ghostty](https://ghostty.org/) or [Kitty](https://sw.kovidgoyal.net/kitty/) ([Kitty Graphics Protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/) required), or a [Herdr](https://herdr.dev/) pane inside Ghostty (Herdr's `terminal.kitty_graphics` option, on by default)
 - **Protocol ecosystem**: The [Kitty Graphics Protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/) is also implemented by Ghostty, Konsole, st (with a patch), Warp, wayst, WezTerm, iTerm2, and xterm.js
 - **Rich rendering**: macOS with the bundled precompiled Swift/WebKit helper (included in the Homebrew cask and release ZIP). Linux runs in headless/plain-text mode.
-- **Mermaid** (optional): `mmdc` or `npx @mermaid-js/mermaid-cli`, or set `DOCTTY_MERMAID_CMD`
+- **Mermaid** (optional): [`merman-cli`](https://github.com/Latias94/merman) (fastest; renders without a browser), `mmdc` or `npx @mermaid-js/mermaid-cli`, tried in that order, or set `DOCTTY_MERMAID_CMD`
 
 ## Installation
 
@@ -138,7 +138,7 @@ directory is not committed.
 | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
 | `doctty: command not found`           | Ensure Cargo's bin directory (usually `$HOME/.cargo/bin`) is on `PATH`.                                                   |
 | Plain text instead of rich viewer  | Requires a TTY in a terminal with Kitty graphics support (Ghostty, Kitty, or a Herdr pane inside Ghostty). Pipes and redirects trigger headless mode by design. |
-| Mermaid diagrams show placeholders | Install `mmdc` or use `npx @mermaid-js/mermaid-cli`. Use `--no-mermaid` to skip entirely.                            |
+| Mermaid diagrams show placeholders | Install `merman-cli` (`brew install merman-cli`) or `mmdc`, or use `npx @mermaid-js/mermaid-cli`. Use `--no-mermaid` to skip entirely. |
 | Graphic / snapshot issues          | Rich rendering uses WebKit on macOS. Check terminal output for diagnostic details.                                   |
 
 ## Markdown support
