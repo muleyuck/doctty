@@ -1,52 +1,30 @@
+use std::path::Path;
+use std::time::{Duration, SystemTime};
+
 use doctty::cli::Theme;
 use doctty::io::mermaid_cli::MermaidCliRenderer;
-use image::{ImageBuffer, Rgba};
 use tempfile::TempDir;
+
+#[path = "../support/fake_mmdc.rs"]
+mod fake_mmdc;
+use fake_mmdc::FakeMmdc;
+
+fn cache_entries(cache_dir: &Path) -> Vec<std::fs::DirEntry> {
+    std::fs::read_dir(cache_dir)
+        .unwrap_or_else(|error| panic!("cache dir should be readable: {error}"))
+        .map(|entry| entry.unwrap_or_else(|error| panic!("entry should be readable: {error}")))
+        .collect()
+}
+
+fn new_cache_dir() -> TempDir {
+    TempDir::new().unwrap_or_else(|error| panic!("cache dir should be created: {error}"))
+}
 
 #[test]
 fn invokes_external_mermaid_command_and_reads_png_output() {
-    let dir = match TempDir::new() {
-        Ok(dir) => dir,
-        Err(error) => panic!("temp dir should be created: {error}"),
-    };
-    let png_path = dir.path().join("pixel.png");
-    let image = ImageBuffer::from_pixel(1, 1, Rgba([255_u8, 0_u8, 0_u8, 255_u8]));
-    if let Err(error) = image.save(&png_path) {
-        panic!("png fixture should be written: {error}");
-    }
+    let fake = FakeMmdc::new();
 
-    let script = dir.path().join("fake-mmdc.sh");
-    let content = format!(
-        r#"#!/bin/sh
-set -eu
-out=""
-while [ "$#" -gt 0 ]; do
-  case "$1" in
-    -i|-o|-b|-w|-H|-s|-c|-C|-p)
-      [ "$1" = "-o" ] && out="$2"
-      shift 2
-      ;;
-    *) shift ;;
-  esac
-done
-cp "{}" "$out"
-"#,
-        png_path.display()
-    );
-    if let Err(error) = std::fs::write(&script, content) {
-        panic!("script should be written: {error}");
-    }
-    let status = std::process::Command::new("chmod")
-        .arg("+x")
-        .arg(&script)
-        .status();
-    match status {
-        Ok(status) if status.success() => {}
-        Ok(status) => panic!("chmod failed: {status}"),
-        Err(error) => panic!("chmod failed to start: {error}"),
-    }
-
-    let renderer = MermaidCliRenderer::new(script);
+    let renderer = MermaidCliRenderer::new(fake.path());
     let output = match renderer.render_png("graph TD\n    A --> B\n", Theme::Light) {
         Ok(output) => output,
         Err(error) => panic!("render should succeed: {error}"),
@@ -57,52 +35,9 @@ cp "{}" "$out"
 
 #[test]
 fn passes_only_options_supported_by_mermaid_cli_11_and_12() {
-    let dir = match TempDir::new() {
-        Ok(dir) => dir,
-        Err(error) => panic!("temp dir should be created: {error}"),
-    };
-    let png_path = dir.path().join("pixel.png");
-    let args_path = dir.path().join("args.txt");
-    let image = ImageBuffer::from_pixel(1, 1, Rgba([255_u8, 0_u8, 0_u8, 255_u8]));
-    if let Err(error) = image.save(&png_path) {
-        panic!("png fixture should be written: {error}");
-    }
+    let fake = FakeMmdc::new();
 
-    let script = dir.path().join("fake-mmdc.sh");
-    let content = format!(
-        r#"#!/bin/sh
-set -eu
-out=""
-args_file="{}"
-printf "%s\n" "$@" > "$args_file"
-while [ "$#" -gt 0 ]; do
-  case "$1" in
-    -i|-o|-b|-w|-H|-s|-c|-C|-p)
-      [ "$1" = "-o" ] && out="$2"
-      shift 2
-      ;;
-    *) shift ;;
-  esac
-done
-cp "{}" "$out"
-"#,
-        args_path.display(),
-        png_path.display()
-    );
-    if let Err(error) = std::fs::write(&script, content) {
-        panic!("script should be written: {error}");
-    }
-    let status = std::process::Command::new("chmod")
-        .arg("+x")
-        .arg(&script)
-        .status();
-    match status {
-        Ok(status) if status.success() => {}
-        Ok(status) => panic!("chmod failed: {status}"),
-        Err(error) => panic!("chmod failed to start: {error}"),
-    }
-
-    let renderer = MermaidCliRenderer::new(script);
+    let renderer = MermaidCliRenderer::new(fake.path());
     let output = match renderer.render_png_sized("graph TD\n    A --> B\n", Some(2.0), Theme::Dark)
     {
         Ok(output) => output,
@@ -110,9 +45,7 @@ cp "{}" "$out"
     };
 
     assert!(!output.is_empty());
-    let args = std::fs::read_to_string(args_path)
-        .unwrap_or_else(|error| panic!("args should be captured: {error}"));
-    let args = args.lines().collect::<Vec<_>>();
+    let args = fake.last_args();
     // Paths are generated per render; every other argument must be accepted by
     // mermaid-cli 11 and 12 alike (12 removed `-w`).
     assert_eq!(args.len(), 10, "unexpected arguments: {args:?}");
@@ -125,30 +58,10 @@ cp "{}" "$out"
 
 #[test]
 fn surfaces_stderr_when_mermaid_cli_fails() {
-    let dir = match TempDir::new() {
-        Ok(dir) => dir,
-        Err(error) => panic!("temp dir should be created: {error}"),
-    };
-    let script = dir.path().join("fake-mmdc.sh");
-    let content = r#"#!/bin/sh
-set -eu
-echo "parse error near node A" >&2
-exit 7
-"#;
-    if let Err(error) = std::fs::write(&script, content) {
-        panic!("script should be written: {error}");
-    }
-    let status = std::process::Command::new("chmod")
-        .arg("+x")
-        .arg(&script)
-        .status();
-    match status {
-        Ok(status) if status.success() => {}
-        Ok(status) => panic!("chmod failed: {status}"),
-        Err(error) => panic!("chmod failed to start: {error}"),
-    }
+    let fake = FakeMmdc::new();
+    fake.fail_with(7, "parse error near node A\n");
 
-    let renderer = MermaidCliRenderer::new(script);
+    let renderer = MermaidCliRenderer::new(fake.path());
     let error = match renderer.render_png("graph TD\n    A --> B\n", Theme::Light) {
         Ok(_) => panic!("render should fail"),
         Err(error) => error,
@@ -161,55 +74,9 @@ exit 7
 
 #[test]
 fn reuses_cached_png_output_without_invoking_command_again() {
-    let dir = TempDir::new().unwrap_or_else(|error| panic!("temp dir should be created: {error}"));
-    let cache_dir =
-        TempDir::new().unwrap_or_else(|error| panic!("cache dir should be created: {error}"));
-    let png_path = dir.path().join("pixel.png");
-    let counter_path = dir.path().join("counter.txt");
-    let image = ImageBuffer::from_pixel(1, 1, Rgba([255_u8, 0_u8, 0_u8, 255_u8]));
-    image
-        .save(&png_path)
-        .unwrap_or_else(|error| panic!("png fixture should be written: {error}"));
-
-    let script = dir.path().join("fake-mmdc.sh");
-    let content = format!(
-        r#"#!/bin/sh
-set -eu
-out=""
-counter_file="{}"
-count=0
-if [ -f "$counter_file" ]; then
-  count=$(cat "$counter_file")
-fi
-count=$((count + 1))
-printf "%s" "$count" > "$counter_file"
-while [ "$#" -gt 0 ]; do
-  case "$1" in
-    -i|-o|-b|-w|-H|-s|-c|-C|-p)
-      [ "$1" = "-o" ] && out="$2"
-      shift 2
-      ;;
-    *) shift ;;
-  esac
-done
-cp "{}" "$out"
-"#,
-        counter_path.display(),
-        png_path.display()
-    );
-    std::fs::write(&script, content)
-        .unwrap_or_else(|error| panic!("script should be written: {error}"));
-    let status = std::process::Command::new("chmod")
-        .arg("+x")
-        .arg(&script)
-        .status();
-    match status {
-        Ok(status) if status.success() => {}
-        Ok(status) => panic!("chmod failed: {status}"),
-        Err(error) => panic!("chmod failed to start: {error}"),
-    }
-
-    let renderer = MermaidCliRenderer::with_cache_dir(script, cache_dir.path().to_path_buf());
+    let fake = FakeMmdc::new();
+    let cache_dir = new_cache_dir();
+    let renderer = MermaidCliRenderer::with_cache_dir(fake.path(), cache_dir.path().to_path_buf());
 
     renderer
         .render_png_sized("graph TD\n    A --> B\n", Some(2.0), Theme::Light)
@@ -218,62 +85,14 @@ cp "{}" "$out"
         .render_png_sized("graph TD\n    A --> B\n", Some(2.0), Theme::Light)
         .unwrap_or_else(|error| panic!("second render should succeed: {error}"));
 
-    let count = std::fs::read_to_string(counter_path)
-        .unwrap_or_else(|error| panic!("counter should be readable: {error}"));
-    assert_eq!(count, "1");
+    assert_eq!(fake.runs(), 1);
 }
 
 #[test]
 fn caches_mermaid_output_per_theme() {
-    let dir = TempDir::new().unwrap_or_else(|error| panic!("temp dir should be created: {error}"));
-    let cache_dir =
-        TempDir::new().unwrap_or_else(|error| panic!("cache dir should be created: {error}"));
-    let png_path = dir.path().join("pixel.png");
-    let counter_path = dir.path().join("counter.txt");
-    let image = ImageBuffer::from_pixel(1, 1, Rgba([255_u8, 0_u8, 0_u8, 255_u8]));
-    image
-        .save(&png_path)
-        .unwrap_or_else(|error| panic!("png fixture should be written: {error}"));
-
-    let script = dir.path().join("fake-mmdc.sh");
-    let content = format!(
-        r#"#!/bin/sh
-set -eu
-out=""
-counter_file="{}"
-count=0
-if [ -f "$counter_file" ]; then
-  count=$(cat "$counter_file")
-fi
-count=$((count + 1))
-printf "%s" "$count" > "$counter_file"
-while [ "$#" -gt 0 ]; do
-  case "$1" in
-    -i|-o|-b|-w|-H|-s|-t|-c|-C|-p)
-      [ "$1" = "-o" ] && out="$2"
-      shift 2
-      ;;
-    *) shift ;;
-  esac
-done
-cp "{}" "$out"
-"#,
-        counter_path.display(),
-        png_path.display()
-    );
-    std::fs::write(&script, content)
-        .unwrap_or_else(|error| panic!("script should be written: {error}"));
-    let status = std::process::Command::new("chmod")
-        .arg("+x")
-        .arg(&script)
-        .status();
-    match status {
-        Ok(status) if status.success() => {}
-        Ok(status) => panic!("chmod failed: {status}"),
-        Err(error) => panic!("chmod failed to start: {error}"),
-    }
-
-    let renderer = MermaidCliRenderer::with_cache_dir(script, cache_dir.path().to_path_buf());
+    let fake = FakeMmdc::new();
+    let cache_dir = new_cache_dir();
+    let renderer = MermaidCliRenderer::with_cache_dir(fake.path(), cache_dir.path().to_path_buf());
 
     renderer
         .render_png_sized("graph TD\n    A --> B\n", Some(2.0), Theme::Light)
@@ -282,7 +101,131 @@ cp "{}" "$out"
         .render_png_sized("graph TD\n    A --> B\n", Some(2.0), Theme::Dark)
         .unwrap_or_else(|error| panic!("dark render should succeed: {error}"));
 
-    let count = std::fs::read_to_string(counter_path)
-        .unwrap_or_else(|error| panic!("counter should be readable: {error}"));
-    assert_eq!(count, "2");
+    assert_eq!(fake.runs(), 2);
+}
+
+#[test]
+fn replacing_the_mermaid_cli_at_the_same_path_invalidates_cached_output() {
+    let fake = FakeMmdc::new();
+    let cache_dir = new_cache_dir();
+    let renderer = MermaidCliRenderer::with_cache_dir(fake.path(), cache_dir.path().to_path_buf());
+    let source = "graph TD\n    A --> B\n";
+    let first = renderer
+        .render_png(source, Theme::Light)
+        .unwrap_or_else(|error| panic!("first render should succeed: {error}"));
+
+    fake.set_output_png(10);
+    fake.reinstall();
+    let second = renderer
+        .render_png(source, Theme::Light)
+        .unwrap_or_else(|error| panic!("render after upgrade should succeed: {error}"));
+    let third = renderer
+        .render_png(source, Theme::Light)
+        .unwrap_or_else(|error| panic!("cached render should succeed: {error}"));
+
+    assert_ne!(first, second);
+    assert_eq!(second, fake.output());
+    assert_eq!(third, fake.output());
+    assert_eq!(fake.runs(), 2);
+}
+
+#[test]
+fn removes_stale_temporary_files_but_keeps_ones_still_being_written() {
+    let fake = FakeMmdc::new();
+    let cache_dir = new_cache_dir();
+    let renderer = MermaidCliRenderer::with_cache_dir(fake.path(), cache_dir.path().to_path_buf());
+
+    // A writer that died an hour ago, and one still writing in another process.
+    let stale = cache_dir.path().join(".crashed.png.1-1.tmp");
+    let in_flight = cache_dir.path().join(".writing.png.2-1.tmp");
+    std::fs::write(&stale, b"partial")
+        .unwrap_or_else(|error| panic!("stale file should be written: {error}"));
+    std::fs::write(&in_flight, b"partial")
+        .unwrap_or_else(|error| panic!("in-flight file should be written: {error}"));
+    let an_hour_ago = SystemTime::now() - Duration::from_secs(3600);
+    std::fs::File::options()
+        .write(true)
+        .open(&stale)
+        .and_then(|file| file.set_modified(an_hour_ago))
+        .unwrap_or_else(|error| panic!("stale mtime should be set: {error}"));
+
+    renderer
+        .render_png("graph TD\n    A --> B\n", Theme::Light)
+        .unwrap_or_else(|error| panic!("render should succeed: {error}"));
+
+    assert!(!stale.exists(), "stale temporary file should be removed");
+    assert!(
+        in_flight.exists(),
+        "a write in progress should be left alone"
+    );
+}
+
+#[test]
+fn failed_renders_are_not_cached() {
+    let fake = FakeMmdc::new();
+    let cache_dir = new_cache_dir();
+    let renderer = MermaidCliRenderer::with_cache_dir(fake.path(), cache_dir.path().to_path_buf());
+    let source = "graph TD\n    A --> B\n";
+
+    fake.fail_with(7, "parse error near node A\n");
+    for _ in 0..2 {
+        let error = match renderer.render_png(source, Theme::Light) {
+            Ok(_) => panic!("render should fail"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("parse error near node A"));
+    }
+    assert_eq!(fake.runs(), 2, "a failure should be retried, not served");
+    assert!(cache_entries(cache_dir.path()).is_empty());
+
+    fake.recover();
+    let output = renderer
+        .render_png(source, Theme::Light)
+        .unwrap_or_else(|error| panic!("render should succeed once fixed: {error}"));
+    assert_eq!(output, fake.output());
+    assert_eq!(fake.runs(), 3);
+}
+
+#[test]
+fn cache_stays_under_its_size_limit_and_evicts_least_recently_used_entries() {
+    let fake = FakeMmdc::new();
+    let cache_dir = new_cache_dir();
+    let entry_size = fake.output().len() as u64;
+    // Room for three entries, not four.
+    let limit = entry_size * 3 + entry_size / 2;
+    let renderer = MermaidCliRenderer::with_cache_dir(fake.path(), cache_dir.path().to_path_buf())
+        .with_cache_limit(limit);
+
+    // Linux file timestamps can be a few milliseconds coarse; keep each
+    // render's mtime distinct so the least recently used entry is clear.
+    let render = |source: &str| {
+        std::thread::sleep(Duration::from_millis(20));
+        renderer
+            .render_png(source, Theme::Light)
+            .unwrap_or_else(|error| panic!("render should succeed: {error}"));
+    };
+    render("graph TD\n A\n");
+    render("graph TD\n B\n");
+    render("graph TD\n C\n");
+    // Using A again makes B the least recently used entry.
+    render("graph TD\n A\n");
+    assert_eq!(fake.runs(), 3);
+    render("graph TD\n D\n");
+    assert_eq!(fake.runs(), 4);
+
+    let total: u64 = cache_entries(cache_dir.path())
+        .iter()
+        .map(|entry| {
+            entry
+                .metadata()
+                .unwrap_or_else(|error| panic!("metadata should read: {error}"))
+                .len()
+        })
+        .sum();
+    assert!(total <= limit, "cache holds {total} bytes");
+
+    render("graph TD\n A\n");
+    assert_eq!(fake.runs(), 4, "A should still be cached");
+    render("graph TD\n B\n");
+    assert_eq!(fake.runs(), 5, "B should have been evicted");
 }

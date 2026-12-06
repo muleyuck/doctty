@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::atomic::{AtomicU64, Ordering},
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, bail};
@@ -13,12 +13,22 @@ use tracing::info_span;
 use crate::cli::Theme;
 
 static WORKSPACE_COUNTER: AtomicU64 = AtomicU64::new(0);
+static CACHE_WRITE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Upper bound on the bytes kept in the Mermaid cache directory.
+pub const DEFAULT_CACHE_LIMIT_BYTES: u64 = 32 * 1024 * 1024;
+
+const TEMP_SUFFIX: &str = ".tmp";
+
+/// A temporary cache file older than this belongs to a writer that died.
+const STALE_TEMP_AGE: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Clone, Debug)]
 pub struct MermaidCliRenderer {
     command: PathBuf,
     base_args: Vec<OsString>,
     cache_dir: PathBuf,
+    cache_limit: u64,
 }
 
 impl MermaidCliRenderer {
@@ -29,6 +39,7 @@ impl MermaidCliRenderer {
                 command: PathBuf::from(command),
                 base_args: Vec::new(),
                 cache_dir: default_cache_root().join("mermaid"),
+                cache_limit: DEFAULT_CACHE_LIMIT_BYTES,
             };
         }
 
@@ -37,6 +48,7 @@ impl MermaidCliRenderer {
                 command: PathBuf::from("mmdc"),
                 base_args: Vec::new(),
                 cache_dir: default_cache_root().join("mermaid"),
+                cache_limit: DEFAULT_CACHE_LIMIT_BYTES,
             };
         }
 
@@ -48,6 +60,7 @@ impl MermaidCliRenderer {
                     OsString::from("@mermaid-js/mermaid-cli"),
                 ],
                 cache_dir: default_cache_root().join("mermaid"),
+                cache_limit: DEFAULT_CACHE_LIMIT_BYTES,
             };
         }
 
@@ -55,6 +68,7 @@ impl MermaidCliRenderer {
             command: PathBuf::from("mmdc"),
             base_args: Vec::new(),
             cache_dir: default_cache_root().join("mermaid"),
+            cache_limit: DEFAULT_CACHE_LIMIT_BYTES,
         }
     }
 
@@ -64,6 +78,7 @@ impl MermaidCliRenderer {
             command: command.into(),
             base_args: Vec::new(),
             cache_dir: default_cache_root().join("mermaid"),
+            cache_limit: DEFAULT_CACHE_LIMIT_BYTES,
         }
     }
 
@@ -73,7 +88,14 @@ impl MermaidCliRenderer {
             command: command.into(),
             base_args: Vec::new(),
             cache_dir,
+            cache_limit: DEFAULT_CACHE_LIMIT_BYTES,
         }
+    }
+
+    #[must_use]
+    pub fn with_cache_limit(mut self, bytes: u64) -> Self {
+        self.cache_limit = bytes;
+        self
     }
 
     pub fn render_png(&self, source: &str, theme: Theme) -> Result<Vec<u8>> {
@@ -115,6 +137,7 @@ impl MermaidCliRenderer {
         .entered();
         let cache_path = self.cache_path(source, extension, scale, theme);
         if let Ok(cached) = fs::read(&cache_path) {
+            mark_used(&cache_path);
             return Ok(cached);
         }
 
@@ -162,10 +185,7 @@ impl MermaidCliRenderer {
 
         let rendered = fs::read(&output)
             .with_context(|| format!("mermaid renderer did not produce {}", output.display()))?;
-        if let Some(parent) = cache_path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let _ = fs::write(&cache_path, &rendered);
+        self.store(&cache_path, &rendered);
         let _ = fs::remove_dir_all(workspace);
         Ok(rendered)
     }
@@ -188,8 +208,10 @@ impl MermaidCliRenderer {
             .map(|value| value.to_string_lossy())
             .collect::<Vec<_>>()
             .join("\u{1f}");
+        let identity = command_identity(&self.command);
         let key = stable_cache_key(&[
             self.command.to_string_lossy().as_ref(),
+            identity.as_str(),
             base_args.as_str(),
             extension,
             scale_key.as_str(),
@@ -199,6 +221,146 @@ impl MermaidCliRenderer {
 
         self.cache_dir.join(format!("{key}.{extension}"))
     }
+
+    /// Caching is best effort: a failure here never fails the render.
+    fn store(&self, cache_path: &Path, rendered: &[u8]) {
+        if fs::create_dir_all(&self.cache_dir).is_err() {
+            return;
+        }
+        let Some(name) = cache_path.file_name() else {
+            return;
+        };
+        // Readers only open finished names, so a write cut short is never a hit.
+        let temp = self.cache_dir.join(format!(
+            ".{}.{}-{}{TEMP_SUFFIX}",
+            name.to_string_lossy(),
+            std::process::id(),
+            CACHE_WRITE_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        // Syncing before the rename keeps a power loss from leaving a
+        // truncated file under the finished name.
+        let written = fs::File::create(&temp)
+            .and_then(|mut file| {
+                std::io::Write::write_all(&mut file, rendered)?;
+                file.sync_all()
+            })
+            .is_ok();
+        if !written || fs::rename(&temp, cache_path).is_err() {
+            let _ = fs::remove_file(&temp);
+            return;
+        }
+        evict_to_limit(&self.cache_dir, self.cache_limit);
+    }
+}
+
+/// Records a cache hit in the entry's mtime, which orders eviction.
+fn mark_used(path: &Path) {
+    let _ = fs::File::options()
+        .write(true)
+        .open(path)
+        .and_then(|file| file.set_modified(SystemTime::now()));
+}
+
+/// Removes temporary files left by dead writers, then the least recently
+/// used entries until the directory fits in `limit` bytes.
+fn evict_to_limit(cache_dir: &Path, limit: u64) {
+    let Ok(read_dir) = fs::read_dir(cache_dir) else {
+        return;
+    };
+    let now = SystemTime::now();
+    let mut entries = Vec::new();
+    let mut total = 0_u64;
+    for entry in read_dir.flatten() {
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+        let modified = metadata.modified().unwrap_or(UNIX_EPOCH);
+        let path = entry.path();
+        if entry.file_name().to_string_lossy().ends_with(TEMP_SUFFIX) {
+            let age = now.duration_since(modified).unwrap_or_default();
+            if age >= STALE_TEMP_AGE {
+                let _ = fs::remove_file(&path);
+            }
+            continue;
+        }
+        total = total.saturating_add(metadata.len());
+        entries.push((modified, metadata.len(), path));
+    }
+    if total <= limit {
+        return;
+    }
+    entries.sort_by(|(a_time, _, a_path), (b_time, _, b_path)| {
+        a_time.cmp(b_time).then_with(|| a_path.cmp(b_path))
+    });
+    for (_, len, path) in entries {
+        if total <= limit {
+            break;
+        }
+        if fs::remove_file(&path).is_ok() {
+            total = total.saturating_sub(len);
+        }
+    }
+}
+
+/// Identifies the installed renderer without starting it, so a cache hit
+/// spawns nothing. Package managers replace files when they upgrade a CLI,
+/// which changes the inode and ctime even when the size and mtime stay the
+/// same (npm normalizes mtimes in its tarballs).
+fn command_identity(command: &Path) -> String {
+    let Some(resolved) = resolve_command(command) else {
+        return String::from("unresolved");
+    };
+    let real = fs::canonicalize(&resolved).unwrap_or(resolved);
+    let Ok(metadata) = fs::metadata(&real) else {
+        return format!("{}\u{1f}missing", real.display());
+    };
+    let modified = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |duration| duration.as_nanos());
+    format!(
+        "{}\u{1f}{}\u{1f}{modified}\u{1f}{}",
+        real.display(),
+        metadata.len(),
+        change_stamp(&metadata)
+    )
+}
+
+#[cfg(unix)]
+fn change_stamp(metadata: &fs::Metadata) -> String {
+    use std::os::unix::fs::MetadataExt;
+    format!(
+        "{}:{}:{}",
+        metadata.ino(),
+        metadata.ctime(),
+        metadata.ctime_nsec()
+    )
+}
+
+#[cfg(not(unix))]
+fn change_stamp(_metadata: &fs::Metadata) -> String {
+    String::new()
+}
+
+/// Finds the file `Command` would run: a path with a separator as given,
+/// a bare name through `PATH`.
+fn resolve_command(command: &Path) -> Option<PathBuf> {
+    if command.components().count() > 1 {
+        return Some(command.to_path_buf());
+    }
+    let paths = std::env::var_os("PATH")?;
+    std::env::split_paths(&paths).find_map(|dir| {
+        let candidate = dir.join(command);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        let exe = candidate.with_extension("exe");
+        exe.is_file().then_some(exe)
+    })
 }
 
 fn mermaid_theme_name(theme: Theme) -> &'static str {
@@ -232,20 +394,28 @@ fn command_exists(command: &str) -> bool {
 
 fn default_cache_root() -> PathBuf {
     if cfg!(target_os = "macos")
-        && let Some(home) = std::env::var_os("HOME")
+        && let Some(home) = absolute_env_path("HOME")
     {
-        return PathBuf::from(home).join("Library/Caches/doctty");
+        return home.join("Library/Caches/doctty");
     }
 
-    if let Some(root) = std::env::var_os("XDG_CACHE_HOME") {
-        return PathBuf::from(root).join("doctty");
+    if let Some(root) = absolute_env_path("XDG_CACHE_HOME") {
+        return root.join("doctty");
     }
 
-    if let Some(home) = std::env::var_os("HOME") {
-        return PathBuf::from(home).join(".cache/doctty");
+    if let Some(home) = absolute_env_path("HOME") {
+        return home.join(".cache/doctty");
     }
 
     std::env::temp_dir().join("doctty-cache")
+}
+
+/// An empty or relative value would resolve against the current directory,
+/// usually the previewed repository; the XDG spec says to ignore it.
+fn absolute_env_path(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
 }
 
 fn stable_cache_key(parts: &[&str]) -> String {
