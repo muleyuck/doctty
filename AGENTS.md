@@ -33,6 +33,9 @@ Do not preload unrelated project history for a small edit.
 
 ## Change and verification policy
 
+- doctty puts rendering fidelity ahead of speed: judge a rendering change by whether the
+  result matches github.com. A change must not raise memory use or terminal load (CPU,
+  Kitty upload volume). Do not add complexity for a speed-up that saves little time.
 - Keep changes focused. For mechanical, behavior-preserving renames, search callers and
   references, edit the affected surfaces, then run relevant existing checks.
   Do not manufacture a failing test for a rename that does not change behavior.
