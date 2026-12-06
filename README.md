@@ -12,7 +12,7 @@
 
 </div>
 
-`doctty` is a blazing-fast Markdown viewer built in Rust. With the [Kitty Graphics Protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/), it renders rich, beautiful Markdown natively in your terminal, including typography, images, diagrams, syntax highlighting, and GFM features like callouts.
+`doctty` is a Markdown viewer built in Rust that puts fidelity first. It renders your document with WebKit and GitHub's own stylesheets and shows the result in your terminal through the [Kitty Graphics Protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/), so typography, images, diagrams, syntax highlighting, and GFM features like callouts look the way they do on github.com. A page takes a moment longer to appear than in a text-based viewer; in exchange, you see what GitHub shows.
 
 If you live in [Ghostty](https://ghostty.org/) or [Kitty](https://sw.kovidgoyal.net/kitty/), you no longer need to leave the terminal to read a README.
 
