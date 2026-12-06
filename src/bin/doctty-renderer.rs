@@ -25,8 +25,8 @@ mod renderer_viewer {
         path::{Path, PathBuf},
         process::{Child, Command, Stdio},
         sync::{
-            Arc, Mutex, OnceLock,
-            atomic::{AtomicU64, Ordering},
+            Arc, Mutex, OnceLock, PoisonError,
+            atomic::{AtomicBool, AtomicU64, Ordering},
             mpsc::{self, Receiver, Sender, TryRecvError},
         },
         thread,
@@ -256,23 +256,113 @@ mod renderer_viewer {
         for event in events {
             match event {
                 Event::Resize(..) => outcome = QueuedInput::Resized,
-                Event::Key(key) => {
-                    let (mut position, mut direction, mut pending_g) =
-                        (0.0, ScrollDirection::Forward, false);
-                    let action =
-                        apply_key(key, &mut position, &mut direction, &mut pending_g, 0.0, 0);
-                    if action == InputAction::Quit {
-                        return QueuedInput::Quit;
-                    }
-                }
+                Event::Key(key) if is_quit_key(key) => return QueuedInput::Quit,
                 _ => {}
             }
         }
         outcome
     }
 
-    fn drain_input_after_reload() -> Result<QueuedInput> {
-        let mut events = Vec::new();
+    fn is_quit_key(key: KeyEvent) -> bool {
+        let (mut position, mut direction, mut pending_g) = (0.0, ScrollDirection::Forward, false);
+        apply_key(key, &mut position, &mut direction, &mut pending_g, 0.0, 0) == InputAction::Quit
+    }
+
+    fn terminal_event(timeout: Duration) -> io::Result<Option<Event>> {
+        if event::poll(timeout)? {
+            event::read().map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
+    struct WatchedInput {
+        quit: bool,
+        events: Vec<Event>,
+    }
+
+    // Reads input while the UI thread is blocked on the WebKit helper during
+    // a reload, so a quit works even when the helper has stalled. The UI
+    // thread does not read input meanwhile, so the two never read at once.
+    // Other input is kept for the UI thread to act on afterwards.
+    struct InputWatcher {
+        stop: Arc<AtomicBool>,
+        quit: Arc<AtomicBool>,
+        thread: Option<thread::JoinHandle<io::Result<Vec<Event>>>>,
+    }
+
+    impl InputWatcher {
+        const POLL: Duration = Duration::from_millis(10);
+
+        // `cancel` runs on a quit and must unblock the UI thread's waits. It
+        // repeats until the watcher is finished, so a helper launched just
+        // after the quit is stopped too.
+        fn start(
+            mut next_event: impl FnMut(Duration) -> io::Result<Option<Event>> + Send + 'static,
+            mut cancel: impl FnMut() + Send + 'static,
+        ) -> Self {
+            let stop = Arc::new(AtomicBool::new(false));
+            let quit = Arc::new(AtomicBool::new(false));
+            let thread = thread::spawn({
+                let (stop, quit) = (Arc::clone(&stop), Arc::clone(&quit));
+                move || {
+                    let mut events = Vec::new();
+                    while !stop.load(Ordering::Acquire) {
+                        let Some(event) = next_event(Self::POLL)? else {
+                            continue;
+                        };
+                        if matches!(event, Event::Key(key) if is_quit_key(key)) {
+                            quit.store(true, Ordering::Release);
+                            break;
+                        }
+                        events.push(event);
+                    }
+                    while quit.load(Ordering::Acquire) && !stop.load(Ordering::Acquire) {
+                        cancel();
+                        thread::sleep(Self::POLL);
+                    }
+                    Ok(events)
+                }
+            });
+            Self {
+                stop,
+                quit,
+                thread: Some(thread),
+            }
+        }
+
+        fn quit_requested(&self) -> bool {
+            self.quit.load(Ordering::Acquire)
+        }
+
+        fn finish(mut self) -> Result<WatchedInput> {
+            self.stop.store(true, Ordering::Release);
+            let events = self
+                .thread
+                .take()
+                .context("input watcher already finished")?
+                .join()
+                .map_err(|_| anyhow::anyhow!("input watcher panicked"))??;
+            Ok(WatchedInput {
+                quit: self.quit.load(Ordering::Acquire),
+                events,
+            })
+        }
+    }
+
+    // Unwinding past a watcher must not leave it reading the terminal while
+    // the session restores it.
+    impl Drop for InputWatcher {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Release);
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    // `events` holds what the input watcher already read during the reload.
+    fn drain_input_after_reload(mut events: Vec<Event>) -> Result<QueuedInput> {
         while event::poll(Duration::ZERO)? {
             events.push(event::read()?);
         }
@@ -531,6 +621,34 @@ mod renderer_viewer {
         }
     }
 
+    // Pids of running helpers, so the input watcher can stop a stalled one
+    // from its own thread. A helper leaves this list before it is reaped, and
+    // killing happens under the same lock, so a kill never reaches a pid the
+    // system has reused.
+    static RUNNING_HELPERS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+    fn kill_running_helpers() {
+        let pids = RUNNING_HELPERS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for pid in pids.iter() {
+            if let Some(pid) = i32::try_from(*pid)
+                .ok()
+                .and_then(rustix::process::Pid::from_raw)
+            {
+                let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+            }
+        }
+    }
+
+    // Must run before the helper is reaped.
+    fn unlist_helper(pid: u32) {
+        RUNNING_HELPERS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|running| *running != pid);
+    }
+
     // The font is the same for every launch, so encode it once.
     fn bundled_font_base64() -> &'static str {
         static ENCODED: OnceLock<String> = OnceLock::new();
@@ -614,14 +732,34 @@ mod renderer_viewer {
                 .stderr(Stdio::inherit())
                 .spawn()
                 .context("unable to start Swift WebKit helper")?;
-            let mut input = child.stdin.take().context("missing Swift stdin")?;
-            writeln!(
-                input,
-                "{}",
-                json!({ "html": page.html, "font": bundled_font_base64() })
-            )?;
-            input.flush()?;
-            let output = BufReader::new(child.stdout.take().context("missing Swift stdout")?);
+            // Listed before the page is written: a helper that stops reading
+            // blocks that write, and the input watcher must be able to kill it.
+            let pid = child.id();
+            RUNNING_HELPERS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(pid);
+            let pipes = (|| -> Result<_> {
+                let mut input = child.stdin.take().context("missing Swift stdin")?;
+                writeln!(
+                    input,
+                    "{}",
+                    json!({ "html": page.html, "font": bundled_font_base64() })
+                )?;
+                input.flush()?;
+                let output = child.stdout.take().context("missing Swift stdout")?;
+                Ok((input, output))
+            })();
+            let (input, output) = match pipes {
+                Ok(pipes) => pipes,
+                Err(error) => {
+                    unlist_helper(pid);
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(error);
+                }
+            };
+            let output = BufReader::new(output);
             let (sender, replies) = mpsc::channel();
             // Ends at EOF, which killing the helper on drop guarantees.
             thread::spawn(move || {
@@ -731,6 +869,7 @@ mod renderer_viewer {
 
     impl Drop for SwiftProcess {
         fn drop(&mut self) {
+            unlist_helper(self.child.id());
             let _ = self.child.kill();
             let _ = self.child.wait();
         }
@@ -1005,6 +1144,21 @@ mod renderer_viewer {
             started.elapsed().as_secs_f64() * 1000.0,
             cache.document_height
         );
+        write!(
+            out,
+            "{}",
+            status
+                .chars()
+                .take(usize::from(columns))
+                .collect::<String>()
+        )?;
+        out.flush()?;
+        Ok(())
+    }
+
+    fn show_status(columns: u16, rows: u16, status: &str) -> Result<()> {
+        let mut out = io::stdout().lock();
+        execute!(out, cursor::MoveTo(0, rows), Clear(ClearType::CurrentLine))?;
         write!(
             out,
             "{}",
@@ -2199,6 +2353,7 @@ mod renderer_viewer {
         image_scene: Option<hybrid_image_preview::Scene>,
         watcher: Option<&mut WatchState>,
         first_link: Option<&str>,
+        input_watcher: &mut Option<InputWatcher>,
     ) -> Result<(ViewerExit, SwiftProcess)> {
         let mut document_height = initial.document_height;
         let tile_budget = tile_budget_bytes(
@@ -2609,6 +2764,12 @@ mod renderer_viewer {
 
         drop(requests);
         drop(preview_requests);
+        // From here until the reloaded page is shown, every step may wait on
+        // the helper. Say so, and keep reading input so a quit still works.
+        if matches!(loop_result, Ok(ViewerExit::Reload(_))) {
+            let _ = show_status(columns, rows, "Reloading... (q to quit)");
+            *input_watcher = Some(InputWatcher::start(terminal_event, kill_running_helpers));
+        }
         // Join *both* even if either the event loop or a worker failed.
         // The terminal session must never be restored while graphics writes
         // remain in flight.
@@ -2678,152 +2839,185 @@ mod renderer_viewer {
         let mut last_geometry: Option<(u16, u16, u32)> = None;
         let mut resize_count = 0_usize;
         let mut reloaded = false;
-        loop {
-            let (columns, total_rows) = terminal::size()?;
-            let rows = total_rows.saturating_sub(1).max(1);
-            let width = u32::from(columns.max(1)).saturating_mul(8);
-            let height = u32::from(rows).saturating_mul(16);
-            let pixel_width = snapshot_pixel_width(
-                width,
-                height,
-                terminal_pixel_width(),
-                pane_image_budget_bytes(std::env::var_os("HERDR_ENV").as_deref()),
-            );
-            let mut helper = if let Some(mut existing) = swift.take() {
-                if last_geometry != Some((columns, rows, pixel_width)) {
-                    let response = existing.request(&json!({
-                        "type": "resize", "width": width, "height": height,
-                        "pixelWidth": pixel_width
-                    }))?;
-                    if response["kind"] != "resized" {
-                        bail!("unexpected WebKit resize reply: {response}");
+        let mut input_watcher: Option<InputWatcher> = None;
+        let result = (|| -> Result<()> {
+            loop {
+                let (columns, total_rows) = terminal::size()?;
+                let rows = total_rows.saturating_sub(1).max(1);
+                let width = u32::from(columns.max(1)).saturating_mul(8);
+                let height = u32::from(rows).saturating_mul(16);
+                let pixel_width = snapshot_pixel_width(
+                    width,
+                    height,
+                    terminal_pixel_width(),
+                    pane_image_budget_bytes(std::env::var_os("HERDR_ENV").as_deref()),
+                );
+                let mut helper = if let Some(mut existing) = swift.take() {
+                    if last_geometry != Some((columns, rows, pixel_width)) {
+                        let response = existing.request(&json!({
+                            "type": "resize", "width": width, "height": height,
+                            "pixelWidth": pixel_width
+                        }))?;
+                        if response["kind"] != "resized" {
+                            bail!("unexpected WebKit resize reply: {response}");
+                        }
                     }
+                    existing
+                } else {
+                    launch_helper(&page, &output, width, height, pixel_width)?
+                };
+                last_geometry = Some((columns, rows, pixel_width));
+                let geometry = helper.request(&json!({"type": "dimensions"}))?;
+                if geometry["kind"] != "dimensions" {
+                    bail!("unexpected WebKit dimensions reply: {geometry}");
                 }
-                existing
-            } else {
-                launch_helper(&page, &output, width, height, pixel_width)?
-            };
-            last_geometry = Some((columns, rows, pixel_width));
-            let geometry = helper.request(&json!({"type": "dimensions"}))?;
-            if geometry["kind"] != "dimensions" {
-                bail!("unexpected WebKit dimensions reply: {geometry}");
-            }
-            let document_height = geometry["height"].as_f64().unwrap_or(0.0);
-            let initial_position = resumed_position(progress, document_height, height);
-            let mut cached = None;
-            let initial_id = if resize_count == 0 {
-                FIRST_IMAGE_ID
-            } else if resize_count.is_multiple_of(2) {
-                FIRST_RESIZE_IMAGE_ID
-            } else {
-                SECOND_RESIZE_IMAGE_ID
-            };
-            let _ = render_scroll(
-                &mut helper,
-                &output,
-                initial_position,
-                columns,
-                rows,
-                width,
-                height,
-                document_height,
-                Some(initial_id),
-                &mut cached,
-            )?;
-            // New placement is now complete. Old cached image bytes may be freed.
-            clear_session_images_except(initial_id)?;
-            let active = cached.context("initial snapshot did not create a cache")?;
-            // DOM metrics and preview coordinates must be regenerated after
-            // WebKit's CSS reflow, even though the WKWebView process is reused.
-            // Only the scroll preview reads them, so the first frame does not
-            // wait for them; their y values are document coordinates.
-            let outline_reply = if hybrid {
-                Some(helper.request(&json!({"type": "outline"}))?)
-            } else {
-                None
-            };
-            let outline = match outline_reply {
-                Some(ref value) if !hybrid_image => Some(parse_outline(value)?),
-                Some(_) => Some(Vec::new()),
-                None => None,
-            };
-            let scene = if hybrid_image {
-                Some(parse_preview_scene(
-                    outline_reply.as_ref().context("missing DOM outline")?,
-                )?)
-            } else {
-                None
-            };
-            if std::mem::take(&mut reloaded) {
-                match drain_input_after_reload()? {
-                    QueuedInput::Quit => return Ok(()),
-                    QueuedInput::Resized => {
-                        resize_count += 1;
-                        swift = Some(helper);
-                        continue;
+                let document_height = geometry["height"].as_f64().unwrap_or(0.0);
+                let initial_position = resumed_position(progress, document_height, height);
+                let mut cached = None;
+                let initial_id = if resize_count == 0 {
+                    FIRST_IMAGE_ID
+                } else if resize_count.is_multiple_of(2) {
+                    FIRST_RESIZE_IMAGE_ID
+                } else {
+                    SECOND_RESIZE_IMAGE_ID
+                };
+                let _ = render_scroll(
+                    &mut helper,
+                    &output,
+                    initial_position,
+                    columns,
+                    rows,
+                    width,
+                    height,
+                    document_height,
+                    Some(initial_id),
+                    &mut cached,
+                )?;
+                // New placement is now complete. Old cached image bytes may be freed.
+                clear_session_images_except(initial_id)?;
+                let active = cached.context("initial snapshot did not create a cache")?;
+                // DOM metrics and preview coordinates must be regenerated after
+                // WebKit's CSS reflow, even though the WKWebView process is reused.
+                // Only the scroll preview reads them, so the first frame does not
+                // wait for them; their y values are document coordinates.
+                let outline_reply = if hybrid {
+                    Some(helper.request(&json!({"type": "outline"}))?)
+                } else {
+                    None
+                };
+                let outline = match outline_reply {
+                    Some(ref value) if !hybrid_image => Some(parse_outline(value)?),
+                    Some(_) => Some(Vec::new()),
+                    None => None,
+                };
+                let scene = if hybrid_image {
+                    Some(parse_preview_scene(
+                        outline_reply.as_ref().context("missing DOM outline")?,
+                    )?)
+                } else {
+                    None
+                };
+                if std::mem::take(&mut reloaded) {
+                    let watched = match input_watcher.take() {
+                        Some(watcher) => watcher.finish()?,
+                        None => WatchedInput {
+                            quit: false,
+                            events: Vec::new(),
+                        },
+                    };
+                    if watched.quit {
+                        return Ok(());
                     }
-                    QueuedInput::Dropped => {}
-                }
-            }
-            let (exit, returned) = run_tiled(
-                helper,
-                output.clone(),
-                columns,
-                rows,
-                width,
-                height,
-                active,
-                initial_position,
-                outline,
-                scene,
-                watcher.as_mut(),
-                first_link.as_deref(),
-            )?;
-            match exit {
-                ViewerExit::Resized(next_progress) => {
-                    progress = next_progress;
-                    resize_count += 1;
-                    swift = Some(returned);
-                }
-                ViewerExit::Reload(next_progress) => {
-                    progress = next_progress;
-                    resize_count += 1;
-                    reloaded = true;
-                    // Rebuild the HTML from the updated Markdown before
-                    // switching helpers. Keep the last valid render if the
-                    // document is temporarily unreadable or incomplete.
-                    // Take the revision before reading HTML, so an edit
-                    // racing with the reload is still detected by --watch.
-                    let revision_to_ack = WatchRevision::read(document).ok();
-                    match html_input(document, theme) {
-                        Ok((new_page, new_first_link)) => {
-                            if let (Some(state), Some(revision)) =
-                                (watcher.as_mut(), revision_to_ack)
-                            {
-                                state.acknowledge_loaded(revision);
-                            }
-                            let helper = reload_helper(returned, &new_page, |next| {
-                                launch_helper(next, &output, width, height, pixel_width)
-                            })?;
-                            // Old staged images stay alive until the old
-                            // Swift process has exited.
-                            page = new_page;
-                            first_link = new_first_link;
+                    match drain_input_after_reload(watched.events)? {
+                        QueuedInput::Quit => return Ok(()),
+                        QueuedInput::Resized => {
+                            resize_count += 1;
                             swift = Some(helper);
+                            continue;
                         }
-                        Err(_) => {
-                            // Keep the last valid render, but do not mark the
-                            // changed source as applied. Back off failed
-                            // rebuilds to avoid busy retrying a broken file.
-                            if let Some(state) = watcher.as_mut() {
-                                state.last_poll = Instant::now() + Duration::from_secs(1);
-                            }
-                            swift = Some(returned);
-                        }
+                        QueuedInput::Dropped => {}
                     }
                 }
-                ViewerExit::Quit => return Ok(()),
+                let (exit, returned) = run_tiled(
+                    helper,
+                    output.clone(),
+                    columns,
+                    rows,
+                    width,
+                    height,
+                    active,
+                    initial_position,
+                    outline,
+                    scene,
+                    watcher.as_mut(),
+                    first_link.as_deref(),
+                    &mut input_watcher,
+                )?;
+                match exit {
+                    ViewerExit::Resized(next_progress) => {
+                        progress = next_progress;
+                        resize_count += 1;
+                        swift = Some(returned);
+                    }
+                    ViewerExit::Reload(next_progress) => {
+                        progress = next_progress;
+                        resize_count += 1;
+                        reloaded = true;
+                        // Rebuild the HTML from the updated Markdown before
+                        // switching helpers. Keep the last valid render if the
+                        // document is temporarily unreadable or incomplete.
+                        // Take the revision before reading HTML, so an edit
+                        // racing with the reload is still detected by --watch.
+                        let revision_to_ack = WatchRevision::read(document).ok();
+                        match html_input(document, theme) {
+                            Ok((new_page, new_first_link)) => {
+                                if let (Some(state), Some(revision)) =
+                                    (watcher.as_mut(), revision_to_ack)
+                                {
+                                    state.acknowledge_loaded(revision);
+                                }
+                                let helper = reload_helper(returned, &new_page, |next| {
+                                    // The old helper was killed to quit; do not
+                                    // start another one.
+                                    if input_watcher
+                                        .as_ref()
+                                        .is_some_and(InputWatcher::quit_requested)
+                                    {
+                                        bail!("quit during reload");
+                                    }
+                                    launch_helper(next, &output, width, height, pixel_width)
+                                })?;
+                                // Old staged images stay alive until the old
+                                // Swift process has exited.
+                                page = new_page;
+                                first_link = new_first_link;
+                                swift = Some(helper);
+                            }
+                            Err(_) => {
+                                // Keep the last valid render, but do not mark the
+                                // changed source as applied. Back off failed
+                                // rebuilds to avoid busy retrying a broken file.
+                                if let Some(state) = watcher.as_mut() {
+                                    state.last_poll = Instant::now() + Duration::from_secs(1);
+                                }
+                                swift = Some(returned);
+                            }
+                        }
+                    }
+                    ViewerExit::Quit => return Ok(()),
+                }
             }
+        })();
+        // Stop reading input before the terminal session is restored. A quit
+        // during a reload kills the helper, so the step that was waiting on
+        // it fails; that failure is the quit, not an error to report.
+        let quit = match input_watcher.take() {
+            Some(watcher) => watcher.finish().is_ok_and(|watched| watched.quit),
+            None => false,
+        };
+        match result {
+            Err(_) if quit => Ok(()),
+            other => other,
         }
     }
 
@@ -3119,6 +3313,93 @@ mod renderer_viewer {
 
         fn key(code: KeyCode) -> KeyEvent {
             KeyEvent::new(code, KeyModifiers::NONE)
+        }
+
+        // Hands out `events` one per poll, then reports no input.
+        fn scripted_input(
+            events: Vec<Event>,
+        ) -> impl FnMut(Duration) -> io::Result<Option<Event>> + Send + 'static {
+            let mut events = VecDeque::from(events);
+            move |timeout| match events.pop_front() {
+                Some(event) => Ok(Some(event)),
+                None => {
+                    thread::sleep(timeout);
+                    Ok(None)
+                }
+            }
+        }
+
+        #[test]
+        fn input_watcher_cancels_on_quit_until_finished_and_keeps_earlier_input() -> Result<()> {
+            let cancels = Arc::new(AtomicU64::new(0));
+            let watcher = InputWatcher::start(
+                scripted_input(vec![
+                    Event::Key(key(KeyCode::Char('j'))),
+                    Event::Resize(100, 40),
+                    Event::Key(key(KeyCode::Char('q'))),
+                ]),
+                {
+                    let cancels = Arc::clone(&cancels);
+                    move || {
+                        cancels.fetch_add(1, Ordering::AcqRel);
+                    }
+                },
+            );
+            // A helper launched after the quit must be stopped as well, so
+            // cancelling repeats until the watcher is finished.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while cancels.load(Ordering::Acquire) < 3 && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(5));
+            }
+            assert!(watcher.quit_requested());
+            let watched = watcher.finish()?;
+            let after_finish = cancels.load(Ordering::Acquire);
+            assert!(watched.quit);
+            assert!(after_finish >= 3, "cancelled {after_finish} times");
+            thread::sleep(Duration::from_millis(50));
+            assert_eq!(cancels.load(Ordering::Acquire), after_finish);
+            assert_eq!(
+                watched.events,
+                [Event::Key(key(KeyCode::Char('j'))), Event::Resize(100, 40)]
+            );
+            Ok(())
+        }
+
+        #[test]
+        fn dropping_an_input_watcher_stops_it() {
+            let cancels = Arc::new(AtomicU64::new(0));
+            let watcher =
+                InputWatcher::start(scripted_input(vec![Event::Key(key(KeyCode::Char('q')))]), {
+                    let cancels = Arc::clone(&cancels);
+                    move || {
+                        cancels.fetch_add(1, Ordering::AcqRel);
+                    }
+                });
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while cancels.load(Ordering::Acquire) == 0 && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(5));
+            }
+            drop(watcher);
+            let after_drop = cancels.load(Ordering::Acquire);
+            assert!(after_drop > 0);
+            thread::sleep(Duration::from_millis(50));
+            assert_eq!(cancels.load(Ordering::Acquire), after_drop);
+        }
+
+        #[test]
+        fn input_watcher_hands_back_input_without_cancelling_when_stopped() -> Result<()> {
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let watcher =
+                InputWatcher::start(scripted_input(vec![Event::Key(key(KeyCode::Char('r')))]), {
+                    let cancelled = Arc::clone(&cancelled);
+                    move || cancelled.store(true, Ordering::Release)
+                });
+            thread::sleep(Duration::from_millis(100));
+            let watched = watcher.finish()?;
+            assert!(!watched.quit);
+            assert!(!cancelled.load(Ordering::Acquire));
+            assert_eq!(watched.events, [Event::Key(key(KeyCode::Char('r')))]);
+            Ok(())
         }
 
         #[test]
@@ -3422,6 +3703,113 @@ mod renderer_viewer {
                 reused: result.child.id().to_string() == old_pid,
                 logged: fs::read_to_string(&log).unwrap_or_default(),
             })
+        }
+
+        fn is_running_helper(pid: u32) -> bool {
+            RUNNING_HELPERS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains(&pid)
+        }
+
+        #[test]
+        fn a_helper_that_fails_to_take_the_page_is_reaped_and_unlisted() -> Result<()> {
+            let root = tempfile::tempdir()?;
+            let page = test_page(root.path());
+            let pid_file = root.path().join("pid");
+            // Closing stdin makes the page write fail with EPIPE: the page
+            // carries the bundled font, far more than a pipe buffer holds.
+            let mut command = Command::new("/bin/sh");
+            command.arg("-c").arg(format!(
+                "echo $$ > '{}'; exec 0<&-; exec sleep 30",
+                pid_file.display()
+            ));
+            let result = SwiftProcess::spawn(
+                command,
+                &page,
+                Path::new("/unused"),
+                80,
+                24,
+                0,
+                HELPER_REPLY_TIMEOUT,
+            );
+            assert!(result.is_err(), "the page write should fail");
+            let pid: u32 = fs::read_to_string(&pid_file)?.trim().parse()?;
+            assert!(!is_running_helper(pid), "failed helper still listed");
+            assert!(process_is_gone(&pid_file)?, "failed helper not reaped");
+            Ok(())
+        }
+
+        #[test]
+        fn quit_during_a_reload_on_a_stalled_helper_ends_the_wait_at_once() -> Result<()> {
+            let root = tempfile::tempdir()?;
+            let page = test_page(root.path());
+            // `exec` keeps the stalled helper a single process, like the
+            // compiled helper, so killing it closes its pipes.
+            let mut command = Command::new("/bin/sh");
+            command.arg("-c").arg(format!(
+                "read first; echo '{}'; exec sleep 30",
+                ready_json(&page, ReadyRoot::PageRoot)?
+            ));
+            // The real bound, so only the quit can end the wait early.
+            let mut helper = SwiftProcess::spawn(
+                command,
+                &page,
+                Path::new("/unused"),
+                80,
+                24,
+                0,
+                HELPER_REPLY_TIMEOUT,
+            )?;
+            helper.await_ready()?;
+            let pid = helper.child.id();
+            assert!(is_running_helper(pid));
+
+            // Kill only this helper: other tests run helpers of their own.
+            // Like the real cancel, kill under the lock and only while it is
+            // listed, so a kill never reaches a pid reused after the reap.
+            let mut sent = false;
+            let watcher = InputWatcher::start(
+                move |timeout| {
+                    thread::sleep(timeout);
+                    Ok((!std::mem::replace(&mut sent, true))
+                        .then(|| Event::Key(key(KeyCode::Char('q')))))
+                },
+                move || {
+                    let running = RUNNING_HELPERS
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    if let Some(pid) = running
+                        .contains(&pid)
+                        .then(|| i32::try_from(pid).ok())
+                        .flatten()
+                        .and_then(rustix::process::Pid::from_raw)
+                    {
+                        let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+                    }
+                },
+            );
+            let started = Instant::now();
+            let mut launches = 0;
+            let result = reload_helper(helper, &page, |_| {
+                launches += 1;
+                if watcher.quit_requested() {
+                    bail!("quit during reload");
+                }
+                bail!("relaunched without a quit")
+            });
+            let elapsed = started.elapsed();
+            let watched = watcher.finish()?;
+
+            assert!(watched.quit);
+            let Err(error) = result else {
+                panic!("a killed helper cannot reload");
+            };
+            assert!(error.to_string().contains("quit during reload"), "{error}");
+            assert_eq!(launches, 1);
+            assert!(elapsed < Duration::from_secs(2), "waited {elapsed:?}");
+            assert!(!is_running_helper(pid), "helper still listed");
+            Ok(())
         }
 
         #[test]
