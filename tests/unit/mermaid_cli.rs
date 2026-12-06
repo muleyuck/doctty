@@ -72,6 +72,11 @@ impl FakeMmdc {
             .unwrap_or_else(|error| panic!("stderr should be written: {error}"));
     }
 
+    fn recover(&self) {
+        std::fs::remove_file(self.file("exit_code"))
+            .unwrap_or_else(|error| panic!("exit code should be removed: {error}"));
+    }
+
     fn runs(&self) -> u32 {
         match std::fs::read_to_string(self.file("counter")) {
             Ok(count) => count
@@ -211,22 +216,18 @@ fn replacing_the_mermaid_cli_at_the_same_path_invalidates_cached_output() {
 }
 
 #[test]
-fn leftover_partial_cache_writes_are_never_served_and_get_removed() {
+fn removes_stale_temporary_files_but_keeps_ones_still_being_written() {
     let fake = FakeMmdc::new();
     let cache_dir = new_cache_dir();
     let renderer = MermaidCliRenderer::with_cache_dir(fake.path(), cache_dir.path().to_path_buf());
 
-    // A first render shows how a finished entry is named.
-    let expected = renderer
-        .render_png("graph TD\n    A --> B\n", Theme::Light)
-        .unwrap_or_else(|error| panic!("first render should succeed: {error}"));
-    let entries = cache_entries(cache_dir.path());
-    assert_eq!(entries.len(), 1, "only the finished entry should remain");
-
-    // A writer that died mid-write leaves a truncated, old temporary file.
+    // A writer that died an hour ago, and one still writing in another process.
     let stale = cache_dir.path().join(".crashed.png.1-1.tmp");
-    std::fs::write(&stale, &expected[..expected.len() / 2])
+    let in_flight = cache_dir.path().join(".writing.png.2-1.tmp");
+    std::fs::write(&stale, b"partial")
         .unwrap_or_else(|error| panic!("stale file should be written: {error}"));
+    std::fs::write(&in_flight, b"partial")
+        .unwrap_or_else(|error| panic!("in-flight file should be written: {error}"));
     let an_hour_ago = SystemTime::now() - Duration::from_secs(3600);
     std::fs::File::options()
         .write(true)
@@ -234,16 +235,41 @@ fn leftover_partial_cache_writes_are_never_served_and_get_removed() {
         .and_then(|file| file.set_modified(an_hour_ago))
         .unwrap_or_else(|error| panic!("stale mtime should be set: {error}"));
 
-    let other = renderer
-        .render_png("graph TD\n    C --> D\n", Theme::Light)
-        .unwrap_or_else(|error| panic!("second render should succeed: {error}"));
+    renderer
+        .render_png("graph TD\n    A --> B\n", Theme::Light)
+        .unwrap_or_else(|error| panic!("render should succeed: {error}"));
 
-    assert_eq!(other, expected);
     assert!(!stale.exists(), "stale temporary file should be removed");
-    for entry in cache_entries(cache_dir.path()) {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        assert!(!name.ends_with(".tmp"), "unexpected temporary file {name}");
+    assert!(
+        in_flight.exists(),
+        "a write in progress should be left alone"
+    );
+}
+
+#[test]
+fn failed_renders_are_not_cached() {
+    let fake = FakeMmdc::new();
+    let cache_dir = new_cache_dir();
+    let renderer = MermaidCliRenderer::with_cache_dir(fake.path(), cache_dir.path().to_path_buf());
+    let source = "graph TD\n    A --> B\n";
+
+    fake.fail_with(7, "parse error near node A\n");
+    for _ in 0..2 {
+        let error = match renderer.render_png(source, Theme::Light) {
+            Ok(_) => panic!("render should fail"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("parse error near node A"));
     }
+    assert_eq!(fake.runs(), 2, "a failure should be retried, not served");
+    assert!(cache_entries(cache_dir.path()).is_empty());
+
+    fake.recover();
+    let output = renderer
+        .render_png(source, Theme::Light)
+        .unwrap_or_else(|error| panic!("render should succeed once fixed: {error}"));
+    assert_eq!(output, fake.output());
+    assert_eq!(fake.runs(), 3);
 }
 
 #[test]
