@@ -888,6 +888,7 @@ dependencies = [
  "serde",
  "serde_json",
  "signal-hook",
+ "syntect",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",

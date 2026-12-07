@@ -126,8 +126,7 @@ fn github_html_applies_syntax_highlighting_to_code_fences() {
         "class=\"highlight highlight-source-rust notranslate position-relative overflow-auto\""
     ));
     assert!(html.contains("<pre"));
-    assert!(html.contains("<span style="));
-    assert!(html.contains("background-color: #161b22 !important;"));
+    assert!(html.contains(r#"<span class="pl-k">"#));
 }
 
 #[test]
@@ -147,19 +146,28 @@ fn github_html_uses_dedicated_light_styles_without_theme_media_switching() {
 }
 
 #[test]
-fn github_html_uses_github_dark_token_colors_for_code_fences() {
+fn github_html_colors_code_fences_with_github_classes_in_both_themes() {
     let source = "```rust\nfn main() {\n    println!(\"Hello\");\n}\n```\n";
 
-    let html = build_github_html(
-        source,
-        std::path::Path::new("."),
-        Theme::Dark,
-        MermaidMode::Disabled,
-    )
-    .unwrap_or_else(|error| panic!("html should render: {error}"));
+    for theme in [Theme::Light, Theme::Dark] {
+        let html = build_github_html(
+            source,
+            std::path::Path::new("."),
+            theme,
+            MermaidMode::Disabled,
+        )
+        .unwrap_or_else(|error| panic!("html should render: {error}"));
 
-    assert!(html.contains("color:#ff7b72"));
-    assert!(html.contains("color:#79c0ff"));
+        assert!(
+            html.contains(r#"<span class="pl-k">fn</span>"#),
+            "{theme:?}"
+        );
+        assert!(
+            html.contains(r#"<span class="pl-en">main</span>"#),
+            "{theme:?}"
+        );
+        assert!(!html.contains("style=\"color:"), "{theme:?}");
+    }
 }
 
 #[test]

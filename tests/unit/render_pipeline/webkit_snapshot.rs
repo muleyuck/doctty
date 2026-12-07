@@ -79,7 +79,8 @@ fn webkit_snapshot_preserves_code_block_backgrounds() {
 
     let code_block_pixels = image
         .pixels()
-        .filter(|pixel| pixel[0] == 0x16 && pixel[1] == 0x1b && pixel[2] == 0x22)
+        // github.com's dark code background, from the vendored stylesheet.
+        .filter(|pixel| pixel[0] == 0x15 && pixel[1] == 0x1b && pixel[2] == 0x23)
         .count();
 
     assert!(
