@@ -91,6 +91,36 @@ fn webkit_snapshot_preserves_code_block_backgrounds() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn webkit_snapshot_marks_invalid_code_tokens_like_github() {
+    // JSON has no bare word `nope`, so the grammar marks it invalid (`pl-ii`).
+    let html = build_github_html(
+        "```json\n{\"x\": nope}\n```\n",
+        std::path::Path::new("."),
+        Theme::Light,
+        MermaidMode::Disabled,
+    )
+    .unwrap_or_else(|error| panic!("html should render: {error}"));
+
+    let snapshot = render_html_to_png(&html, std::path::Path::new("."), 960)
+        .unwrap_or_else(|error| panic!("webkit should render invalid token snapshot: {error}"));
+    let image = image::load_from_memory(&snapshot.png_bytes)
+        .unwrap_or_else(|error| panic!("snapshot png should decode: {error}"))
+        .to_rgba8();
+
+    let danger_background_pixels = image
+        .pixels()
+        // Primer's light --bgColor-danger-muted, which github.com sets.
+        .filter(|pixel| pixel[0] == 0xff && pixel[1] == 0xeb && pixel[2] == 0xe9)
+        .count();
+
+    assert!(
+        danger_background_pixels > 50,
+        "the invalid token should sit on github.com's danger background"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn webkit_snapshot_matches_github_typography_for_headings_and_inline_emphasis() {
     let markdown = r#"# Heading 1
 ## Heading 2

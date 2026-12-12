@@ -191,9 +191,15 @@ body {
 }
 "#;
 
+// The vendored stylesheet colors `.pl-ii` (invalid tokens) with Primer
+// variables it never defines; the values are Primer's for each theme.
 const LIGHT_THEME_OVERRIDES: &str = r#"
 body {
   background: #ffffff;
+}
+.markdown-body {
+  --fgColor-danger: #d1242f;
+  --bgColor-danger-muted: #ffebe9;
 }
 "#;
 
@@ -202,6 +208,10 @@ const DARK_CSS: &str = include_str!("../assets/github-markdown-dark.css");
 const DARK_THEME_OVERRIDES: &str = r#"
 body {
   background: #0d1117;
+}
+.markdown-body {
+  --fgColor-danger: #f85149;
+  --bgColor-danger-muted: #f851491a;
 }
 .doctty-mermaid-fallback {
   color: #8b949e;
