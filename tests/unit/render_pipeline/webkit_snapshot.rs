@@ -79,12 +79,43 @@ fn webkit_snapshot_preserves_code_block_backgrounds() {
 
     let code_block_pixels = image
         .pixels()
-        .filter(|pixel| pixel[0] == 0x16 && pixel[1] == 0x1b && pixel[2] == 0x22)
+        // github.com's dark code background, from the vendored stylesheet.
+        .filter(|pixel| pixel[0] == 0x15 && pixel[1] == 0x1b && pixel[2] == 0x23)
         .count();
 
     assert!(
         code_block_pixels > 500,
         "code block background should occupy a visible area in the snapshot"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn webkit_snapshot_marks_invalid_code_tokens_like_github() {
+    // JSON has no bare word `nope`, so the grammar marks it invalid (`pl-ii`).
+    let html = build_github_html(
+        "```json\n{\"x\": nope}\n```\n",
+        std::path::Path::new("."),
+        Theme::Light,
+        MermaidMode::Disabled,
+    )
+    .unwrap_or_else(|error| panic!("html should render: {error}"));
+
+    let snapshot = render_html_to_png(&html, std::path::Path::new("."), 960)
+        .unwrap_or_else(|error| panic!("webkit should render invalid token snapshot: {error}"));
+    let image = image::load_from_memory(&snapshot.png_bytes)
+        .unwrap_or_else(|error| panic!("snapshot png should decode: {error}"))
+        .to_rgba8();
+
+    let danger_background_pixels = image
+        .pixels()
+        // Primer's light --bgColor-danger-muted, which github.com sets.
+        .filter(|pixel| pixel[0] == 0xff && pixel[1] == 0xeb && pixel[2] == 0xe9)
+        .count();
+
+    assert!(
+        danger_background_pixels > 50,
+        "the invalid token should sit on github.com's danger background"
     );
 }
 

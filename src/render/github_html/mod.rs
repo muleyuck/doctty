@@ -16,6 +16,7 @@ use crate::{
     },
 };
 
+mod highlight;
 mod mermaid;
 mod postprocess;
 mod styles;
@@ -24,12 +25,13 @@ mod tests;
 
 pub use self::styles::{MONA_SANS_URL, mona_sans_woff2};
 use self::{
+    highlight::github_highlighter,
     mermaid::replace_mermaid_code_blocks,
     postprocess::{
-        decorate_code_blocks, inject_alert_icons, restore_supported_raw_html, retint_code_tokens,
+        decorate_code_blocks, inject_alert_icons, restore_supported_raw_html,
         write_html_source_block,
     },
-    styles::{directory_url, syntax_adapter, theme_styles},
+    styles::{directory_url, theme_styles},
 };
 
 create_formatter!(GithubHtmlFormatter, {
@@ -82,16 +84,14 @@ pub fn build_github_page(
     replace_mermaid_code_blocks(root, mermaid_mode, theme, &MermaidCliRenderer::from_env())?;
 
     let mut plugins = Plugins::default();
-    plugins.render.codefence_syntax_highlighter = Some(syntax_adapter(theme));
+    plugins.render.codefence_syntax_highlighter = Some(github_highlighter());
 
     let mut rendered = String::new();
     GithubHtmlFormatter::format_document_with_plugins(root, &options, &mut rendered, &plugins)
         .context("formatting markdown to html failed")?;
 
-    let body_html = restore_supported_raw_html(&decorate_code_blocks(&retint_code_tokens(
-        &inject_alert_icons(&rendered),
-        theme,
-    )));
+    let body_html =
+        restore_supported_raw_html(&decorate_code_blocks(&inject_alert_icons(&rendered)));
     let styles = theme_styles(theme);
 
     let html = format!(

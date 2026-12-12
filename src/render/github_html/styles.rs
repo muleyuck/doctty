@@ -1,12 +1,7 @@
 use std::{path::Path, sync::OnceLock};
 
-use comrak::plugins::syntect::{SyntectAdapter, SyntectAdapterBuilder};
-
 use super::postprocess::HTML_SOURCE_CLASS;
 use crate::cli::Theme;
-
-static LIGHT_SYNTAX_ADAPTER: OnceLock<SyntectAdapter> = OnceLock::new();
-static DARK_SYNTAX_ADAPTER: OnceLock<SyntectAdapter> = OnceLock::new();
 
 static LIGHT_STYLES: OnceLock<String> = OnceLock::new();
 static DARK_STYLES: OnceLock<String> = OnceLock::new();
@@ -41,18 +36,6 @@ fn html_source_css() -> String {
     format!(
         ".markdown-body .{HTML_SOURCE_CLASS} {{\n  white-space: pre-wrap;\n  overflow-wrap: break-word;\n  margin-bottom: 16px;\n}}"
     )
-}
-
-pub(super) fn syntax_adapter(theme: Theme) -> &'static SyntectAdapter {
-    match theme {
-        Theme::Light | Theme::System => LIGHT_SYNTAX_ADAPTER
-            .get_or_init(|| SyntectAdapterBuilder::new().theme("InspiredGitHub").build()),
-        Theme::Dark => DARK_SYNTAX_ADAPTER.get_or_init(|| {
-            SyntectAdapterBuilder::new()
-                .theme("base16-ocean.dark")
-                .build()
-        }),
-    }
 }
 
 pub const MONA_SANS_URL: &str = "doctty-file://doctty-assets/fonts/MonaSansVF.woff2";
@@ -208,23 +191,15 @@ body {
 }
 "#;
 
+// The vendored stylesheet colors `.pl-ii` (invalid tokens) with Primer
+// variables it never defines; the values are Primer's for each theme.
 const LIGHT_THEME_OVERRIDES: &str = r#"
 body {
   background: #ffffff;
 }
-.markdown-body .highlight,
-.markdown-body pre {
-  background-color: #f6f8fa !important;
-  border: 1px solid #d0d7de;
-  border-radius: 6px;
-}
-.markdown-body .highlight pre,
-.markdown-body pre {
-  padding: 16px;
-}
-.markdown-body pre code,
-.markdown-body .highlight pre code {
-  background: transparent !important;
+.markdown-body {
+  --fgColor-danger: #d1242f;
+  --bgColor-danger-muted: #ffebe9;
 }
 "#;
 
@@ -234,22 +209,12 @@ const DARK_THEME_OVERRIDES: &str = r#"
 body {
   background: #0d1117;
 }
+.markdown-body {
+  --fgColor-danger: #f85149;
+  --bgColor-danger-muted: #f851491a;
+}
 .doctty-mermaid-fallback {
   color: #8b949e;
   font-weight: 600;
-}
-.markdown-body .highlight,
-.markdown-body pre {
-  background-color: #161b22 !important;
-  border: 1px solid #30363d;
-  border-radius: 6px;
-}
-.markdown-body .highlight pre,
-.markdown-body pre {
-  padding: 16px;
-}
-.markdown-body pre code,
-.markdown-body .highlight pre code {
-  background: transparent !important;
 }
 "#;
