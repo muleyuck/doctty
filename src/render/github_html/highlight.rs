@@ -7,97 +7,44 @@ use syntect::{
     util::LinesWithEndings,
 };
 
-// github.com colors code with `pl-*` classes picked from TextMate scopes. The
-// table is the one starry-night (wooorm/starry-night, lib/theme.js) uses to
-// reproduce github.com; the vendored GitHub CSS colors these classes for both
-// themes. Entries for grammars syntect does not ship are kept, so the table can
-// be compared with its source line by line.
-const SCOPE_CLASSES: &[(&str, &str)] = &[
-    ("brackethighlighter.angle", "pl-ba"),
-    ("brackethighlighter.curly", "pl-ba"),
-    ("brackethighlighter.quote", "pl-ba"),
-    ("brackethighlighter.round", "pl-ba"),
-    ("brackethighlighter.square", "pl-ba"),
-    ("brackethighlighter.tag", "pl-ba"),
-    ("brackethighlighter.unmatched", "pl-bu"),
-    ("carriage-return", "pl-c2"),
-    ("comment", "pl-c"),
-    ("constant", "pl-c1"),
-    ("constant.character.escape", "pl-cce"),
-    ("constant.other.reference.link", "pl-corl"),
-    ("entity", "pl-e"),
-    ("entity.name", "pl-en"),
-    ("entity.name.constant", "pl-c1"),
-    ("entity.name.tag", "pl-ent"),
-    ("invalid.broken", "pl-bu"),
-    ("invalid.deprecated", "pl-bu"),
-    ("invalid.illegal", "pl-ii"),
-    ("invalid.unimplemented", "pl-bu"),
-    ("keyword", "pl-k"),
-    ("keyword.operator.symbol", "pl-kos"),
-    ("keyword.other.mark", "pl-kos"),
-    ("markup.bold", "pl-mb"),
-    ("markup.changed", "pl-mc"),
-    ("markup.deleted", "pl-md"),
-    ("markup.heading", "pl-mh"),
-    ("markup.ignored", "pl-mi2"),
-    ("markup.inserted", "pl-mi1"),
-    ("markup.italic", "pl-mi"),
-    ("markup.list", "pl-ml"),
-    ("markup.quote", "pl-ent"),
-    ("markup.raw", "pl-c1"),
-    ("markup.untracked", "pl-mi2"),
-    ("message.error", "pl-bu"),
-    ("meta.diff.header", "pl-c1"),
-    ("meta.diff.header.from-file", "pl-md"),
-    ("meta.diff.header.to-file", "pl-mi1"),
-    ("meta.diff.range", "pl-mdr"),
-    ("meta.module-reference", "pl-c1"),
-    ("meta.output", "pl-c1"),
-    ("meta.property-name", "pl-c1"),
-    ("meta.separator", "pl-ms"),
-    ("punctuation.definition.changed", "pl-mc"),
-    ("punctuation.definition.comment", "pl-c"),
-    ("punctuation.definition.deleted", "pl-md"),
-    ("punctuation.definition.inserted", "pl-mi1"),
-    ("punctuation.definition.string", "pl-pds"),
-    ("punctuation.section.embedded", "pl-pse"),
-    ("source.coffee.embedded.source", "pl-s1"),
-    ("source.groovy.embedded.source", "pl-s1"),
-    ("source.jq.embedded.source", "pl-s1"),
-    ("source.js.embedded.source", "pl-s1"),
-    ("source.livescript.embedded.source", "pl-s1"),
-    ("support.mnemonic.operand.source", "pl-s1"),
-    ("source.nu.embedded.source", "pl-s1"),
-    ("source.prisma.embedded.source", "pl-s1"),
-    ("source.scala.embedded.source", "pl-s1"),
-    ("stylus.embedded.source", "pl-s1"),
-    ("source.regexp", "pl-pds"),
-    ("source.ruby.embedded", "pl-sre"),
-    ("storage", "pl-k"),
-    ("storage.type", "pl-k"),
-    ("storage.modifier.import", "pl-smi"),
-    ("storage.modifier.package", "pl-smi"),
-    ("storage.type.java", "pl-smi"),
-    ("string", "pl-s"),
-    ("string.comment", "pl-c"),
-    ("string.other.link", "pl-corl"),
-    ("string.regexp", "pl-sr"),
-    ("string.regexp.arbitrary-repitition", "pl-sra"),
-    ("string.regexp.character-class", "pl-pds"),
-    ("string.unquoted.import.ada", "pl-kos"),
-    ("sublimelinter.gutter-mark", "pl-sg"),
-    ("sublimelinter.mark.error", "pl-bu"),
-    ("sublimelinter.mark.warning", "pl-smw"),
-    ("support", "pl-c1"),
-    ("support.constant", "pl-c1"),
-    ("support.variable", "pl-c1"),
-    ("variable", "pl-v"),
-    ("variable.language", "pl-c1"),
-    ("variable.other", "pl-smi"),
-    ("variable.other.constant", "pl-c1"),
-    ("variable.parameter.function", "pl-smi"),
-];
+// github.com colors code with `pl-*` classes picked from TextMate scopes.
+// starry-night (wooorm/starry-night) reproduces github.com with this table;
+// its file is vendored unchanged, like the GitHub stylesheet that colors the
+// classes, so updating it means replacing the file.
+const STARRY_NIGHT_THEME: &str = include_str!("../assets/starry-night-theme.js");
+
+fn scope_classes() -> &'static [(&'static str, &'static str)] {
+    static TABLE: OnceLock<Vec<(&str, &str)>> = OnceLock::new();
+    TABLE.get_or_init(|| parse_scope_classes(STARRY_NIGHT_THEME).unwrap_or_default())
+}
+
+// Reads the `scopeToClassGithub` object literal, in file order. Any line that
+// is not an entry, a comment or blank fails the whole table, so a format
+// change upstream shows up in tests instead of silently dropping scopes.
+fn parse_scope_classes(source: &str) -> Option<Vec<(&str, &str)>> {
+    let (_, body) = source.split_once("const scopeToClassGithub = {\n")?;
+    let (body, _) = body.split_once("\n}\n")?;
+    body.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with("//"))
+        .map(|line| {
+            let (scope, class) = line.strip_suffix(',').unwrap_or(line).split_once(": ")?;
+            let scope = scope
+                .strip_prefix('\'')
+                .and_then(|scope| scope.strip_suffix('\''))
+                .unwrap_or(scope);
+            let class = class.strip_prefix('\'')?.strip_suffix('\'')?;
+            (is_name(scope) && is_name(class)).then_some((scope, class))
+        })
+        .collect()
+}
+
+fn is_name(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .chars()
+            .all(|char| char.is_ascii_alphanumeric() || matches!(char, '.' | '-' | '+' | '_'))
+}
 
 /// Highlights code fences with github.com's `pl-*` classes instead of inline
 /// colors, so light and dark pages share one highlighter.
@@ -115,11 +62,11 @@ pub(super) fn github_highlighter() -> &'static GithubHighlighter {
 }
 
 // syntect resolves the matching rule for a scope stack the way TextMate themes
-// do. Each rule's foreground carries its row in `SCOPE_CLASSES`, so that
+// do. Each rule's foreground carries its row in `scope_classes()`, so that
 // resolution picks the class.
 fn class_theme() -> Theme {
     Theme {
-        scopes: SCOPE_CLASSES
+        scopes: scope_classes()
             .iter()
             .enumerate()
             .filter_map(|(row, (selector, _))| {
@@ -148,7 +95,7 @@ fn row_color(row: usize) -> Color {
 
 fn class_of(color: Color) -> Option<&'static str> {
     let row = usize::from(u16::from_be_bytes([color.r, color.g])).checked_sub(1)?;
-    SCOPE_CLASSES.get(row).map(|(_, class)| *class)
+    scope_classes().get(row).map(|(_, class)| *class)
 }
 
 impl GithubHighlighter {
@@ -254,9 +201,36 @@ mod tests {
         html
     }
 
+    // Fails when an update of the vendored file changes its format.
+    #[test]
+    fn vendored_starry_night_table_parses() {
+        let table = parse_scope_classes(STARRY_NIGHT_THEME)
+            .unwrap_or_else(|| panic!("starry-night-theme.js no longer parses"));
+        assert!(table.contains(&("keyword", "pl-k")), "{table:?}");
+        assert!(table.contains(&("string", "pl-s")), "{table:?}");
+        assert!(
+            table.contains(&("constant.character.escape", "pl-cce")),
+            "{table:?}"
+        );
+    }
+
+    #[test]
+    fn unsupported_entry_formats_fail_the_table() {
+        for entry in [
+            r#"  "keyword": 'pl-k',"#,
+            r#"  keyword: "pl-k","#,
+            "  [key]: 'pl-k',",
+            "  ...base,",
+        ] {
+            let source = format!("const scopeToClassGithub = {{\n{entry}\n}}\n");
+            assert_eq!(parse_scope_classes(&source), None, "{entry}");
+        }
+    }
+
     #[test]
     fn every_scope_selector_parses() {
-        assert_eq!(class_theme().scopes.len(), SCOPE_CLASSES.len());
+        assert!(!scope_classes().is_empty());
+        assert_eq!(class_theme().scopes.len(), scope_classes().len());
     }
 
     // Guards the class names against typos. github.com's CSS has no rule for
@@ -267,7 +241,10 @@ mod tests {
             include_str!("../assets/github-markdown-light.css"),
             include_str!("../assets/github-markdown-dark.css"),
         ] {
-            for (_, class) in SCOPE_CLASSES.iter().filter(|(_, class)| *class != "pl-kos") {
+            for (_, class) in scope_classes()
+                .iter()
+                .filter(|(_, class)| *class != "pl-kos")
+            {
                 let selector = format!(".{class}");
                 let styled = css.match_indices(&selector).any(|(at, _)| {
                     !css[at + selector.len()..]
