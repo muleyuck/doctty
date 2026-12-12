@@ -56,7 +56,7 @@ resvg = "0.50.0"
 # and to stop a stalled WebKit helper from the input thread.
 rustix = { version = "1.1.4", features = ["event", "process", "std"] }
 # Already in the graph through crossterm; lets the renderer clean up on SIGHUP/SIGTERM.
-signal-hook = "0.3.18"
+signal-hook = "0.4.0"
 
 [dev-dependencies]
 assert_cmd = "2.2.0"
