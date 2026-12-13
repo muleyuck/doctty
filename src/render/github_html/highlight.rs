@@ -1,6 +1,6 @@
-use std::{borrow::Cow, collections::HashMap, fmt, str::FromStr, sync::OnceLock};
+use std::{fmt, str::FromStr, sync::OnceLock};
 
-use comrak::{adapters::SyntaxHighlighterAdapter, html};
+use comrak::html;
 use syntect::{
     highlighting::{Color, Highlighter, ScopeSelectors, StyleModifier, Theme, ThemeItem},
     parsing::{BasicScopeStackOp, ParseState, Scope, ScopeStack, SyntaxSet},
@@ -152,10 +152,9 @@ impl GithubHighlighter {
         html.extend(opened.iter().filter(|open| **open).map(|_| "</span>"));
         output.write_str(&html).ok()
     }
-}
 
-impl SyntaxHighlighterAdapter for GithubHighlighter {
-    fn write_highlighted(
+    /// Writes `code` escaped, with github.com's `pl-*` spans when `lang` is known.
+    pub(super) fn write_highlighted(
         &self,
         output: &mut dyn fmt::Write,
         lang: Option<&str>,
@@ -170,22 +169,6 @@ impl SyntaxHighlighterAdapter for GithubHighlighter {
             return Ok(());
         }
         html::escape(output, code)
-    }
-
-    fn write_pre_tag(
-        &self,
-        output: &mut dyn fmt::Write,
-        attributes: HashMap<&'static str, Cow<'_, str>>,
-    ) -> fmt::Result {
-        html::write_opening_tag(output, "pre", attributes)
-    }
-
-    fn write_code_tag(
-        &self,
-        output: &mut dyn fmt::Write,
-        attributes: HashMap<&'static str, Cow<'_, str>>,
-    ) -> fmt::Result {
-        html::write_opening_tag(output, "code", attributes)
     }
 }
 

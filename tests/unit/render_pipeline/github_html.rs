@@ -536,3 +536,18 @@ fn github_page_first_link_matches_the_document_link_metadata() {
         assert_eq!(page.html, html, "{name}");
     }
 }
+
+#[test]
+fn github_html_takes_the_code_language_up_to_an_ascii_space() {
+    let html =
+        render("```rust\u{a0}extra\nfn main() {}\n```\n\n```rust extra\nfn main() {}\n```\n");
+
+    assert!(
+        html.contains("<pre lang=\"rust\u{a0}extra\"><code class=\"language-rustextra notranslate\" data-lang=\"rustextra\">fn main"),
+        "{html}"
+    );
+    assert!(
+        html.contains("data-lang=\"rust\"><span class=\"pl-k\">fn</span>"),
+        "{html}"
+    );
+}
