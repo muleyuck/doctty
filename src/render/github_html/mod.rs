@@ -1,7 +1,10 @@
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use comrak::{Arena, create_formatter, nodes::NodeValue, options::Plugins, parse_document};
+use comrak::{
+    Arena, create_formatter, html::format_node_default, nodes::NodeValue, options::Plugins,
+    parse_document,
+};
 use tracing::info_span;
 
 use crate::{
@@ -14,6 +17,7 @@ use crate::{
 };
 
 mod highlight;
+mod math;
 mod mermaid;
 mod postprocess;
 mod raw_html;
@@ -24,6 +28,7 @@ mod tests;
 pub use self::styles::{MONA_SANS_URL, mona_sans_woff2};
 use self::{
     highlight::github_highlighter,
+    math::{MathPlacement, placement_of, write_math},
     mermaid::replace_mermaid_code_blocks,
     postprocess::{decorate_code_blocks, inject_alert_icons, write_html_source_block},
     raw_html::write_raw_html,
@@ -31,6 +36,21 @@ use self::{
 };
 
 create_formatter!(GithubHtmlFormatter, {
+    NodeValue::Math(ref math) => |context, node, entering| {
+        if entering {
+            write_math(context, &math.literal, placement_of(node, math.display_math))?;
+        }
+    },
+    NodeValue::CodeBlock(ref block) => |context, node, entering| {
+        if !block.fenced || block.info.split_whitespace().next() != Some("math") {
+            return format_node_default(context, node, entering);
+        }
+        if entering {
+            context.cr()?;
+            write_math(context, &block.literal, MathPlacement::Block)?;
+            context.cr()?;
+        }
+    },
     NodeValue::HtmlBlock(ref block) => |context, entering| {
         if entering {
             context.cr()?;

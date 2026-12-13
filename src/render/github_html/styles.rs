@@ -136,14 +136,17 @@ body {
 .markdown-body [align="left"] > img:only-child {
   margin-right: auto;
 }
-.markdown-body span[data-math-style="inline"] {
-  white-space: nowrap;
+.markdown-body .doctty-math-inline > math[display="block"] {
+  display: inline;
 }
-.markdown-body span[data-math-style="display"] {
-  display: block;
-  margin: 16px 0;
-  text-align: center;
-  white-space: pre-wrap;
+.markdown-body .doctty-math-display {
+  margin-bottom: 16px;
+  overflow-x: auto;
+}
+.markdown-body merror {
+  background: none;
+  border: none;
+  color: var(--fgColor-danger);
 }
 .markdown-body p > img:only-child {
   display: block;
