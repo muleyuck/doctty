@@ -363,6 +363,18 @@ fn github_html_places_math_where_github_does() {
     assert!(
         html.contains(r#"<span class="doctty-math-inline"><math display="block"><msup><mi>f</mi>"#)
     );
+
+    let html = render("$$d^2$$\\\n$$e^2$$\n\n**T**\\\n$$f^2$$\n");
+
+    assert!(
+        html.contains("</div>\n<div class=\"doctty-math-display\">"),
+        "{html}"
+    );
+    assert!(html.contains("<strong>T</strong><br />"), "{html}");
+
+    let html = render("&nbsp;\\\n&nbsp;\n");
+
+    assert!(html.contains("<br />"), "{html}");
 }
 
 #[test]

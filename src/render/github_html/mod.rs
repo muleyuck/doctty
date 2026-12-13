@@ -28,7 +28,7 @@ mod tests;
 pub use self::styles::{MONA_SANS_URL, mona_sans_woff2};
 use self::{
     highlight::github_highlighter,
-    math::{MathPlacement, placement_of, write_math},
+    math::{MathPlacement, holds_only_display_math, placement_of, write_math},
     mermaid::replace_mermaid_code_blocks,
     postprocess::{decorate_code_blocks, inject_alert_icons, write_html_source_block},
     raw_html::write_raw_html,
@@ -48,6 +48,14 @@ create_formatter!(GithubHtmlFormatter, {
         if entering {
             context.cr()?;
             write_math(context, &block.literal, MathPlacement::Block)?;
+            context.cr()?;
+        }
+    },
+    NodeValue::LineBreak => |context, node, entering| {
+        if !node.parent().is_some_and(holds_only_display_math) {
+            return format_node_default(context, node, entering);
+        }
+        if entering {
             context.cr()?;
         }
     },

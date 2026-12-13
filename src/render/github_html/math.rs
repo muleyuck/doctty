@@ -33,21 +33,26 @@ fn converter() -> Option<&'static LatexToMathML> {
         .as_ref()
 }
 
+/// Whether `parent` is a paragraph of nothing but `$$` math and line breaks.
+/// github.com shows such math as blocks, with no `<br>` between them.
+pub(super) fn holds_only_display_math<'a>(parent: &'a AstNode<'a>) -> bool {
+    matches!(parent.data().value, NodeValue::Paragraph)
+        && parent
+            .children()
+            .any(|child| matches!(&child.data().value, NodeValue::Math(math) if math.display_math))
+        && parent.children().all(|child| match &child.data().value {
+            NodeValue::Math(math) => math.display_math,
+            NodeValue::SoftBreak | NodeValue::LineBreak => true,
+            NodeValue::Text(text) => text.trim().is_empty(),
+            _ => false,
+        })
+}
+
 pub(super) fn placement_of<'a>(node: &'a AstNode<'a>, display_math: bool) -> MathPlacement {
     if !display_math {
         return MathPlacement::Inline;
     }
-    // github.com shows `$$` math as blocks when its paragraph holds nothing
-    // else but other `$$` math and line breaks.
-    let only_display_math = node.parent().is_some_and(|parent| {
-        matches!(parent.data().value, NodeValue::Paragraph)
-            && parent.children().all(|child| match &child.data().value {
-                NodeValue::Math(math) => math.display_math,
-                NodeValue::SoftBreak | NodeValue::LineBreak => true,
-                NodeValue::Text(text) => text.trim().is_empty(),
-                _ => false,
-            })
-    });
+    let only_display_math = node.parent().is_some_and(holds_only_display_math);
     if only_display_math {
         MathPlacement::Block
     } else {
