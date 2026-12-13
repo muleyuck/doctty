@@ -16,7 +16,7 @@ jobs:
   macos-example:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: muleyuck/github-actions/actions/rust/setup@v1
       - name: Typecheck Swift helper
         run: swiftc -swift-version 5 -typecheck native/macos/webkit_viewport.swift
