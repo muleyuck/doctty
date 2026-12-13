@@ -8,6 +8,6 @@ mod tag;
 mod text;
 
 pub(crate) use self::{
-    tag::restore_supported_tag,
+    tag::restore_raw_html_tag,
     text::{InlineHtmlState, collect_inline_html, html_to_text, is_html_source_block},
 };

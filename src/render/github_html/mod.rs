@@ -1,10 +1,7 @@
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use comrak::{
-    Arena, create_formatter, html::format_node_default, nodes::NodeValue, options::Plugins,
-    parse_document,
-};
+use comrak::{Arena, create_formatter, nodes::NodeValue, options::Plugins, parse_document};
 use tracing::info_span;
 
 use crate::{
@@ -19,6 +16,7 @@ use crate::{
 mod highlight;
 mod mermaid;
 mod postprocess;
+mod raw_html;
 mod styles;
 #[cfg(test)]
 mod tests;
@@ -27,22 +25,26 @@ pub use self::styles::{MONA_SANS_URL, mona_sans_woff2};
 use self::{
     highlight::github_highlighter,
     mermaid::replace_mermaid_code_blocks,
-    postprocess::{
-        decorate_code_blocks, inject_alert_icons, restore_supported_raw_html,
-        write_html_source_block,
-    },
+    postprocess::{decorate_code_blocks, inject_alert_icons, write_html_source_block},
+    raw_html::write_raw_html,
     styles::{directory_url, theme_styles},
 };
 
 create_formatter!(GithubHtmlFormatter, {
-    NodeValue::HtmlBlock(ref block) => |context, node, entering| {
-        if !is_html_source_block(&block.literal) {
-            return format_node_default(context, node, entering);
-        }
+    NodeValue::HtmlBlock(ref block) => |context, entering| {
         if entering {
             context.cr()?;
-            write_html_source_block(context, &block.literal)?;
+            if is_html_source_block(&block.literal) {
+                write_html_source_block(context, &block.literal)?;
+            } else {
+                write_raw_html(context, &block.literal)?;
+            }
             context.cr()?;
+        }
+    },
+    NodeValue::HtmlInline(ref literal) => |context, entering| {
+        if entering {
+            write_raw_html(context, literal)?;
         }
     },
 });
@@ -71,7 +73,6 @@ pub fn build_github_page(
 ) -> Result<GithubPage> {
     let _span = info_span!("github_html.build").entered();
     let mut options = gfm_options();
-    options.render.escape = true;
     options.render.r#unsafe = false;
     options.render.tasklist_classes = true;
     options.render.github_pre_lang = true;
@@ -90,8 +91,7 @@ pub fn build_github_page(
     GithubHtmlFormatter::format_document_with_plugins(root, &options, &mut rendered, &plugins)
         .context("formatting markdown to html failed")?;
 
-    let body_html =
-        restore_supported_raw_html(&decorate_code_blocks(&inject_alert_icons(&rendered)));
+    let body_html = decorate_code_blocks(&inject_alert_icons(&rendered));
     let styles = theme_styles(theme);
 
     let html = format!(

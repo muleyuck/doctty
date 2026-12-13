@@ -344,6 +344,20 @@ fn github_html_emits_github_style_math_markup() {
 }
 
 #[test]
+fn github_html_restores_only_tags_written_as_raw_html() {
+    let html = render(
+        "x < `<b>in code</b>` > y\n\n&lt;i&gt;escaped&lt;/i&gt; and &amp;copy; stay text.\n",
+    );
+
+    assert!(
+        html.contains("<code>&lt;b&gt;in code&lt;/b&gt;</code>"),
+        "{html}"
+    );
+    assert!(html.contains("&lt;i&gt;escaped&lt;/i&gt;"), "{html}");
+    assert!(html.contains("&amp;copy;"), "{html}");
+}
+
+#[test]
 fn github_html_shows_comments_and_unsupported_tags_as_source() {
     let source =
         "<!-- note -->\n\nPress <mark>Ctrl</mark>.\n\n<table><tr><td>x</td></tr></table>\n";

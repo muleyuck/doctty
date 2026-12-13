@@ -48,8 +48,14 @@ const BLOCK_TAGS: &[&str] = &[
 /// The kind of the raw tag `tag` (such as `<br>`) when the rich view renders
 /// it, or `None` when both views show it as text.
 pub(crate) fn classify_raw_html_tag(tag: &str) -> Option<RawHtmlTag> {
-    // The rich view finds a tag from its `<` to the first `>`, so a tag with
-    // `>` inside its attributes is never restored there.
+    restore_raw_html_tag(tag).map(|(kind, _)| kind)
+}
+
+/// The kind of the raw tag `tag` and the sanitized markup the rich view
+/// writes for it, or `None` when both views show it as text.
+pub(crate) fn restore_raw_html_tag(tag: &str) -> Option<(RawHtmlTag, String)> {
+    // A tag runs from its `<` to the first `>`, so a tag with `>` inside its
+    // attributes is never restored.
     let inner = tag.strip_prefix('<')?.strip_suffix('>')?;
     if inner.contains('>') {
         return None;
@@ -58,10 +64,10 @@ pub(crate) fn classify_raw_html_tag(tag: &str) -> Option<RawHtmlTag> {
     escaped.push_str("&lt;");
     comrak::html::escape(&mut escaped, inner).ok()?;
     escaped.push_str("&gt;");
-    restore_supported_tag(&escaped).map(|(kind, _)| kind)
+    restore_supported_tag(&escaped)
 }
 
-pub(crate) fn restore_supported_tag(escaped_tag: &str) -> Option<(RawHtmlTag, String)> {
+fn restore_supported_tag(escaped_tag: &str) -> Option<(RawHtmlTag, String)> {
     let tag = escaped_tag
         .strip_prefix("&lt;")?
         .strip_suffix("&gt;")?
