@@ -330,17 +330,39 @@ fn github_html_decodes_double_escaped_entities_inside_restored_raw_html() {
 }
 
 #[test]
-fn github_html_emits_github_style_math_markup() {
+fn github_html_places_math_where_github_does() {
     let html = build_github_html(
-        "Inline $e^{i\\pi} + 1 = 0$.\n\nDisplay $$a^2 + b^2 = c^2$$.\n",
+        "Inline $e^{i\\pi}$ and $`x^2`$.\n\nDisplay $$a^2$$ mid-sentence.\n\n$$\nb^2\n$$\n\n```math\nc^2\n```\n",
         std::path::Path::new("."),
         Theme::Dark,
         MermaidMode::Disabled,
     )
     .unwrap_or_else(|error| panic!("html should render: {error}"));
 
-    assert!(html.contains(r#"<span data-math-style="inline">e^{i\pi} + 1 = 0</span>"#));
-    assert!(html.contains(r#"<span data-math-style="display">a^2 + b^2 = c^2</span>"#));
+    assert!(html.contains(r#"<span class="doctty-math-inline"><math><msup><mi>e</mi>"#));
+    assert!(html.contains(r#"<span class="doctty-math-inline"><math><msup><mi>x</mi>"#));
+    assert!(
+        html.contains(r#"<span class="doctty-math-inline"><math display="block"><msup><mi>a</mi>"#)
+    );
+    assert!(
+        html.contains(r#"<div class="doctty-math-display"><math display="block"><msup><mi>b</mi>"#)
+    );
+    assert!(
+        html.contains(r#"<div class="doctty-math-display"><math display="block"><msup><mi>c</mi>"#)
+    );
+    assert!(!html.contains("data-math-style"));
+
+    let html = render("$$d^2$$\n$$e^2$$\n\n$$f^2$$\n$g$\n");
+
+    assert!(
+        html.contains(r#"<div class="doctty-math-display"><math display="block"><msup><mi>d</mi>"#)
+    );
+    assert!(
+        html.contains(r#"<div class="doctty-math-display"><math display="block"><msup><mi>e</mi>"#)
+    );
+    assert!(
+        html.contains(r#"<span class="doctty-math-inline"><math display="block"><msup><mi>f</mi>"#)
+    );
 }
 
 #[test]
@@ -355,6 +377,19 @@ fn github_html_restores_only_tags_written_as_raw_html() {
     );
     assert!(html.contains("&lt;i&gt;escaped&lt;/i&gt;"), "{html}");
     assert!(html.contains("&amp;copy;"), "{html}");
+}
+
+#[test]
+fn github_html_keeps_text_in_formulas_as_text() {
+    let html = render("$\\text{<b>} \\text{\\&copy;} \\sin x$\n");
+
+    assert!(html.contains("<mtext>&lt;b&gt;</mtext>"), "{html}");
+    assert!(html.contains("<mtext>&amp;copy;</mtext>"), "{html}");
+    assert!(html.contains("&ApplyFunction;"), "{html}");
+
+    let html = render("before < $\\texttt{x}\\text{> <b>hi</b>}$\n");
+
+    assert!(!html.contains("<b>hi</b>"), "{html}");
 }
 
 #[test]

@@ -1,2 +1,2 @@
-<span data-math-style="inline">e^{i\pi} + 1 = 0</span>
-<span data-math-style="display">a^2 + b^2 = c^2</span>
+<span class="doctty-math-inline"><math><msup><mi>e</mi>
+<span class="doctty-math-inline"><math display="block"><msup><mi>a</mi>
