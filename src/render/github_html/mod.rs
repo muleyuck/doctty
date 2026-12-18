@@ -2,8 +2,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use comrak::{
-    Arena, create_formatter, html::format_node_default, nodes::NodeValue, options::Plugins,
-    parse_document,
+    Arena, create_formatter, html::format_node_default, nodes::NodeValue, parse_document,
 };
 use tracing::info_span;
 
@@ -16,6 +15,8 @@ use crate::{
     },
 };
 
+mod alert;
+mod code_block;
 mod highlight;
 mod math;
 mod mermaid;
@@ -27,10 +28,11 @@ mod tests;
 
 pub use self::styles::{MONA_SANS_URL, mona_sans_woff2};
 use self::{
-    highlight::github_highlighter,
+    alert::write_alert_start,
+    code_block::{info_lang, write_code_block},
     math::{MathPlacement, holds_only_display_math, placement_of, write_math},
     mermaid::replace_mermaid_code_blocks,
-    postprocess::{decorate_code_blocks, inject_alert_icons, write_html_source_block},
+    postprocess::write_html_source_block,
     raw_html::write_raw_html,
     styles::{directory_url, theme_styles},
 };
@@ -41,13 +43,14 @@ create_formatter!(GithubHtmlFormatter, {
             write_math(context, &math.literal, placement_of(node, math.display_math))?;
         }
     },
-    NodeValue::CodeBlock(ref block) => |context, node, entering| {
-        if !block.fenced || block.info.split_whitespace().next() != Some("math") {
-            return format_node_default(context, node, entering);
-        }
+    NodeValue::CodeBlock(ref block) => |context, entering| {
         if entering {
             context.cr()?;
-            write_math(context, &block.literal, MathPlacement::Block)?;
+            if block.fenced && info_lang(&block.info) == "math" {
+                write_math(context, &block.literal, MathPlacement::Block)?;
+            } else {
+                write_code_block(context, &block.info, &block.literal)?;
+            }
             context.cr()?;
         }
     },
@@ -58,6 +61,13 @@ create_formatter!(GithubHtmlFormatter, {
         if entering {
             context.cr()?;
         }
+    },
+    NodeValue::Alert(ref alert) => |context, node, entering| {
+        if !entering {
+            return format_node_default(context, node, entering);
+        }
+        context.cr()?;
+        write_alert_start(context, alert)?;
     },
     NodeValue::HtmlBlock(ref block) => |context, entering| {
         if entering {
@@ -112,14 +122,9 @@ pub fn build_github_page(
     let first_link = first_link(root);
     replace_mermaid_code_blocks(root, mermaid_mode, theme, &MermaidCliRenderer::from_env())?;
 
-    let mut plugins = Plugins::default();
-    plugins.render.codefence_syntax_highlighter = Some(github_highlighter());
-
-    let mut rendered = String::new();
-    GithubHtmlFormatter::format_document_with_plugins(root, &options, &mut rendered, &plugins)
+    let mut body_html = String::new();
+    GithubHtmlFormatter::format_document(root, &options, &mut body_html)
         .context("formatting markdown to html failed")?;
-
-    let body_html = decorate_code_blocks(&inject_alert_icons(&rendered));
     let styles = theme_styles(theme);
 
     let html = format!(
