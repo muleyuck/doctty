@@ -18,6 +18,12 @@ on:
       - '.github/workflows/release-please.yml'
       - 'src/app/**'
       - 'Cargo.toml'
+      # A dependency or asset change can change THIRD_PARTY_NOTICES.txt.
+      - 'Cargo.lock'
+      - 'about.toml'
+      - 'about.hbs'
+      - 'mise.toml'
+      - 'src/render/assets/**'
       - '.github/workflows/ci.yml'
       - 'src/cli/args.rs'
       - 'tests/unit/cli_args.rs'
@@ -37,6 +43,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: muleyuck/github-actions/actions/rust/setup@v1
+        with:
+          install-args: rust github:EmbarkStudios/cargo-about
 
       - name: Check release config and artifact contracts
         shell: bash
