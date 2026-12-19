@@ -43,6 +43,9 @@ if [[ ! -d "$BUNDLE" ]]; then
   exit 2
 fi
 
+for notice in LICENSE THIRD_PARTY_NOTICES.txt; do
+  test -s "$BUNDLE/$notice" || { echo "Missing notice: $notice" >&2; exit 2; }
+done
 for executable in doctty doctty-renderer doctty-webkit-swift; do
   file="$BUNDLE/$executable"
   test -x "$file" || { echo "Missing executable: $executable" >&2; exit 2; }
@@ -94,6 +97,8 @@ three compiled arm64 executables signed ad-hoc, NOT notarized.
   doctty-renderer  Compiled Rust WebKit renderer companion
   doctty-webkit-swift  Compiled native Swift/WebKit helper
   doctty-cli           Homebrew launcher; resolves the complete bundle
+  LICENSE              doctty license
+  THIRD_PARTY_NOTICES.txt  licenses of the embedded assets and Rust crates
 
 Run ./doctty /absolute/path/to/README.md in Ghostty or Kitty.
 Do not move the native executables out of this directory individually.
@@ -112,7 +117,7 @@ DOC
 
 (
   cd "$BUNDLE"
-  shasum -a 256 doctty doctty-cli doctty-renderer doctty-webkit-swift README.txt > SHA256SUMS
+  shasum -a 256 doctty doctty-cli doctty-renderer doctty-webkit-swift LICENSE THIRD_PARTY_NOTICES.txt README.txt > SHA256SUMS
   shasum -a 256 -c SHA256SUMS >&2
 )
 
