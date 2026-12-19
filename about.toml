@@ -1,0 +1,13 @@
+# Only what ships in the macOS release binaries.
+targets = ["aarch64-apple-darwin"]
+ignore-dev-dependencies = true
+accepted = [
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "MIT",
+    "MITNFA",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "Zlib",
+]

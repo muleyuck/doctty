@@ -30,6 +30,43 @@ cargo build --release --locked --manifest-path "$ROOT/Cargo.toml" --bin doctty -
 install -m 0755 "$ROOT/target/release/doctty" "$BUNDLE/doctty"
 install -m 0755 "$ROOT/target/release/doctty-renderer" "$BUNDLE/doctty-renderer"
 install -m 0755 "$SWIFT_BIN" "$BUNDLE/doctty-webkit-swift"
+install -m 0644 "$ROOT/LICENSE" "$BUNDLE/LICENSE"
+
+# MIT, BSD, Apache-2.0 and OFL ask for their notices in binary copies too.
+# The Swift helper links only Apple's system frameworks.
+ASSETS="$ROOT/src/render/assets"
+{
+  cat <<'DOC'
+Third-party notices
+===================
+
+doctty itself is under the MIT License in LICENSE.
+
+Assets embedded in doctty and doctty-renderer
+=============================================
+
+----------------------------------------------------------------------
+github-markdown-css (https://github.com/sindresorhus/github-markdown-css)
+
+DOC
+  cat "$ASSETS/github-markdown-css-LICENSE"
+  cat <<'DOC'
+
+----------------------------------------------------------------------
+starry-night (https://github.com/wooorm/starry-night)
+
+DOC
+  cat "$ASSETS/starry-night-LICENSE"
+  cat <<'DOC'
+
+----------------------------------------------------------------------
+Mona Sans (https://github.com/github/mona-sans)
+
+DOC
+  cat "$ASSETS/fonts/MonaSans-OFL.txt"
+  printf '\n\n'
+  cargo about generate --locked --manifest-path "$ROOT/Cargo.toml" -c "$ROOT/about.toml" "$ROOT/about.hbs"
+} > "$BUNDLE/THIRD_PARTY_NOTICES.txt"
 
 cat > "$BUNDLE/README.txt" <<'DOC'
 doctty — precompiled Apple Silicon renderer bundle
@@ -39,6 +76,8 @@ This archive contains:
   doctty               CLI; standard renderer is the macOS interactive default
   doctty-renderer           compiled Rust viewport companion
   doctty-webkit-swift  compiled, optimized native Swift/WebKit helper
+  LICENSE              doctty license
+  THIRD_PARTY_NOTICES.txt  licenses of the embedded assets and Rust crates
   SHA256SUMS           checksums of the included files
 
 Keep all executables in the same directory. Open Markdown in Ghostty or Kitty:
@@ -57,7 +96,7 @@ DOC
 
 (
   cd "$BUNDLE"
-  shasum -a 256 doctty doctty-renderer doctty-webkit-swift README.txt > SHA256SUMS
+  shasum -a 256 doctty doctty-renderer doctty-webkit-swift LICENSE THIRD_PARTY_NOTICES.txt README.txt > SHA256SUMS
 )
 ARCHIVE="$OUT_DIR/$NAME.tar.gz"
 tar -C "$STAGING" -czf "$ARCHIVE" "$NAME"
