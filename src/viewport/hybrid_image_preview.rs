@@ -9,7 +9,7 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
     sync::{
-        Arc, OnceLock,
+        Arc, LazyLock,
         atomic::{AtomicU64, Ordering},
         mpsc::{self, Receiver, Sender},
     },
@@ -569,14 +569,7 @@ fn load_thumbnail(root: &Path, src: &str, width: u32, height: u32) -> Option<Pix
     Pixmap::from_vec(pixels, IntSize::from_wh(width, height)?)
 }
 
-fn font_database() -> Arc<usvg::fontdb::Database> {
-    static DATABASE: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
-    Arc::clone(DATABASE.get_or_init(|| {
-        let mut database = usvg::fontdb::Database::new();
-        database.load_system_fonts();
-        Arc::new(database)
-    }))
-}
+static SYSTEM_FONTS: LazyLock<usvg::FontdbResolver> = LazyLock::new(usvg::FontdbResolver::system);
 
 /// Pixel size of one preview tile for a viewport, shared with the renderer's
 /// terminal image budget.
@@ -595,10 +588,13 @@ fn render_png(
     let svg = preview_svg(scene, origin, width, height);
     let options = Options {
         font_family: "Helvetica".to_string(),
-        fontdb: font_database(),
         ..Options::default()
     };
-    let tree = usvg::Tree::from_str(&svg, &options).context("invalid preview SVG")?;
+    let resolvers = usvg::Resolvers {
+        font: &*SYSTEM_FONTS,
+        ..usvg::Resolvers::default()
+    };
+    let tree = usvg::Tree::from_str(&svg, &options, &resolvers).context("invalid preview SVG")?;
     let mut pixmap = Pixmap::new(out_width, out_height)
         .ok_or_else(|| anyhow!("cannot allocate preview image"))?;
     resvg::render(
@@ -936,6 +932,29 @@ mod tests {
             !svg.contains("[table]"),
             "cells replace the flattened table text"
         );
+    }
+
+    #[test]
+    fn text_is_drawn_with_system_fonts() -> Result<()> {
+        let scene = Scene {
+            background: "#ffffff".to_owned(),
+            items: vec![StyledItem {
+                width: 400.0,
+                height: 40.0,
+                tag: "p".to_owned(),
+                text: "Hello preview".to_owned(),
+                ..StyledItem::default()
+            }],
+        };
+        let dir = tempfile::tempdir()?;
+        let (png, _, _) = render_png(&scene, 0.0, 400, 200, &mut Thumbnails::new(dir.path()))?;
+        let decoded = image::load_from_memory(&png)?.into_rgba8();
+        assert!(
+            decoded
+                .pixels()
+                .any(|pixel| pixel.0 != [255, 255, 255, 255])
+        );
+        Ok(())
     }
 
     #[test]
