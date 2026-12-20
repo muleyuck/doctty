@@ -16,7 +16,11 @@ CACHE_DIR="${DOCTTY_SWIFT_HELPER_CACHE_DIR:-$ROOT/target/swift-webkit}"
 mkdir -p "$CACHE_DIR"
 BINARY="$CACHE_DIR/doctty-webkit-swift-$(uname -m)"
 VERSION_FILE="$BINARY.swiftc-version"
-SWIFTC_VERSION="$(swiftc --version)"
+# Without -target, swiftc requires the build machine's macOS; the Homebrew cask
+# (packaging/doctty.rb.in) promises Sequoia (15.0).
+SWIFTC_FLAGS=(-swift-version 5 -O -target "$(uname -m)-apple-macos15.0")
+# A flag change must rebuild the cached binary too.
+SWIFTC_VERSION="$(swiftc --version) ${SWIFTC_FLAGS[*]}"
 CACHED_VERSION=""
 if [[ -f "$VERSION_FILE" ]]; then
   CACHED_VERSION="$(cat "$VERSION_FILE")"
@@ -26,7 +30,7 @@ if [[ ! -x "$BINARY" || "$SOURCE" -nt "$BINARY" || "$SWIFTC_VERSION" != "$CACHED
   echo "Building optimized Swift WebKit helper (one-time, cached)..." >&2
   TEMP_BINARY="$(mktemp "$CACHE_DIR/.doctty-webkit-swift.XXXXXXXX")"
   trap 'rm -f "$TEMP_BINARY"' EXIT
-  swiftc -swift-version 5 -O "$SOURCE" -o "$TEMP_BINARY"
+  swiftc "${SWIFTC_FLAGS[@]}" "$SOURCE" -o "$TEMP_BINARY"
   chmod +x "$TEMP_BINARY"
   mv -f "$TEMP_BINARY" "$BINARY"
   printf '%s' "$SWIFTC_VERSION" > "$VERSION_FILE"
