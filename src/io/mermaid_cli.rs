@@ -135,7 +135,8 @@ impl MermaidCliRenderer {
             theme = theme.as_str()
         )
         .entered();
-        let cache_path = self.cache_path(source, extension, scale, theme);
+        let key = self.cache_key(source, extension, scale, theme);
+        let cache_path = self.cache_dir.join(format!("{key}.{extension}"));
         if let Ok(cached) = fs::read(&cache_path) {
             mark_used(&cache_path);
             return Ok(cached);
@@ -156,7 +157,11 @@ impl MermaidCliRenderer {
             .arg("-b")
             .arg("transparent")
             .arg("-t")
-            .arg(mermaid_theme_name(theme));
+            .arg(mermaid_theme_name(theme))
+            // mermaid-cli names every SVG `my-svg` and scopes its styles by that
+            // id, so diagrams sharing one page would restyle each other.
+            .arg("-I")
+            .arg(format!("doctty-mermaid-{key}"));
 
         // No width option: mermaid-cli 12 removed `-w` and its `--size` does not exist in 11.
         if let Some(scale) = scale.filter(|scale| scale.is_finite() && *scale > 0.0) {
@@ -190,13 +195,7 @@ impl MermaidCliRenderer {
         Ok(rendered)
     }
 
-    fn cache_path(
-        &self,
-        source: &str,
-        extension: &str,
-        scale: Option<f32>,
-        theme: Theme,
-    ) -> PathBuf {
+    fn cache_key(&self, source: &str, extension: &str, scale: Option<f32>, theme: Theme) -> String {
         let scale_key = scale
             .filter(|value| value.is_finite() && *value > 0.0)
             .map(|value| format!("{value:.3}"))
@@ -209,7 +208,9 @@ impl MermaidCliRenderer {
             .collect::<Vec<_>>()
             .join("\u{1f}");
         let identity = command_identity(&self.command);
-        let key = stable_cache_key(&[
+        stable_cache_key(&[
+            // Entries from before the per-diagram SVG id must not be reused.
+            "svg-id",
             self.command.to_string_lossy().as_ref(),
             identity.as_str(),
             base_args.as_str(),
@@ -217,9 +218,7 @@ impl MermaidCliRenderer {
             scale_key.as_str(),
             theme_key,
             source,
-        ]);
-
-        self.cache_dir.join(format!("{key}.{extension}"))
+        ])
     }
 
     /// Caching is best effort: a failure here never fails the render.
