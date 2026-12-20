@@ -12,7 +12,7 @@ use comrak::{
 };
 
 use super::{
-    markdown_pipeline::gfm_options,
+    markdown_pipeline::{gfm_options, keep_image_shortcodes_as_text},
     raw_html::{InlineHtmlState, collect_inline_html, html_to_text},
 };
 use crate::core::document::{
@@ -23,6 +23,7 @@ use crate::core::document::{
 pub fn parse_document(path: PathBuf, source: &str) -> Result<Document> {
     let arena = Arena::new();
     let root = parse_comrak_document(&arena, source, &gfm_options());
+    keep_image_shortcodes_as_text(root);
     let mut blocks = Vec::new();
 
     for (index, node) in root.children().enumerate() {
@@ -290,6 +291,10 @@ fn collect_text_segments<'a>(
                 });
             }
         }
+        NodeValue::ShortCode(shortcode) => parts.push(InlineSegment {
+            text: shortcode.emoji.clone(),
+            style: leaf_style,
+        }),
         NodeValue::Code(code) => {
             let value = code.literal.clone();
             if !value.is_empty() {

@@ -51,3 +51,21 @@ fn prints_disabled_mermaid_placeholder_when_flag_is_set() {
         .success()
         .stdout(contains("[Mermaid disabled]"));
 }
+
+#[test]
+fn prints_emoji_for_shortcodes_and_keeps_unknown_ones() {
+    let mut command = match Command::cargo_bin("doctty") {
+        Ok(command) => command,
+        Err(error) => panic!("binary should build: {error}"),
+    };
+
+    command
+        .arg("-")
+        .write_stdin(
+            "Ship it :rocket: :+1: at 10:30 :not-an-emoji:\n\nSee ![before :smile: after](x.png)\n",
+        )
+        .assert()
+        .success()
+        .stdout(contains("Ship it 🚀 👍 at 10:30 :not-an-emoji:"))
+        .stdout(contains("before :smile: after"));
+}
