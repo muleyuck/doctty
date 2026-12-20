@@ -48,12 +48,41 @@ fn passes_only_options_supported_by_mermaid_cli_11_and_12() {
     let args = fake.last_args();
     // Paths are generated per render; every other argument must be accepted by
     // mermaid-cli 11 and 12 alike (12 removed `-w`).
-    assert_eq!(args.len(), 10, "unexpected arguments: {args:?}");
+    assert_eq!(args.len(), 12, "unexpected arguments: {args:?}");
     assert_eq!(args[0], "-i");
     assert!(args[1].ends_with("diagram.mmd"));
     assert_eq!(args[2], "-o");
     assert!(args[3].ends_with("diagram.png"));
-    assert_eq!(&args[4..], ["-b", "transparent", "-t", "dark", "-s", "2"]);
+    assert_eq!(&args[4..8], ["-b", "transparent", "-t", "dark"]);
+    assert_eq!(args[8], "-I");
+    assert_eq!(&args[10..], ["-s", "2"]);
+}
+
+#[test]
+fn gives_each_diagram_its_own_svg_id() {
+    let fake = FakeMmdc::new();
+    fake.set_output(b"<svg></svg>");
+    let cache_dir = new_cache_dir();
+    let renderer = MermaidCliRenderer::with_cache_dir(fake.path(), cache_dir.path().to_path_buf());
+    let svg_id = |source: &str| {
+        renderer
+            .render_svg_sized(source, Some(2.0), Theme::Light)
+            .unwrap_or_else(|error| panic!("render should succeed: {error}"));
+        let args = fake.last_args();
+        let flag = args
+            .iter()
+            .position(|arg| arg == "-I")
+            .unwrap_or_else(|| panic!("no -I in {args:?}"));
+        args[flag + 1].clone()
+    };
+
+    let flowchart = svg_id("graph TD\n    A --> B\n");
+    let gitgraph = svg_id("gitGraph\n    commit\n");
+
+    // mermaid-cli names every SVG `my-svg` and scopes its styles by that id,
+    // so two diagrams on one page would restyle each other.
+    assert_ne!(flowchart, "my-svg");
+    assert_ne!(flowchart, gitgraph);
 }
 
 #[test]
