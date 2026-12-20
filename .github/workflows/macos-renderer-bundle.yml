@@ -39,9 +39,9 @@ jobs:
   preview-bundle:
     # Initial release target: Apple Silicon only. Intel can be revisited
     # when there is concrete user demand and validation capacity.
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: muleyuck/github-actions/actions/rust/setup@v1
         with:
           install-args: rust github:EmbarkStudios/cargo-about
@@ -157,7 +157,7 @@ jobs:
       # Downloadable 14-day pre-release artifact for Apple Silicon install
       # checks. Never call this an official notarized or GitHub Release asset.
       - name: Upload ad-hoc-signed ZIP release candidate
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: doctty-ad-hoc-signed-arm64-review
           path: |
@@ -169,7 +169,7 @@ jobs:
       # Preview only: no GitHub Release publication and no source compiler
       # dependency in the extracted application bundle.
       - name: Upload prebuilt preview archive
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: doctty-renderer-prebuilt-${{ runner.os }}-arm64
           path: |
