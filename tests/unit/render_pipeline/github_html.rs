@@ -405,13 +405,11 @@ fn github_html_keeps_text_in_formulas_as_text() {
 }
 
 #[test]
-fn github_html_shows_comments_and_unsupported_tags_as_source() {
-    let source =
-        "<!-- note -->\n\nPress <mark>Ctrl</mark>.\n\n<table><tr><td>x</td></tr></table>\n";
+fn github_html_shows_unsupported_tags_as_source() {
+    let source = "Press <mark>Ctrl</mark>.\n\n<table><tr><td>x</td></tr></table>\n";
 
     let html = render(source);
 
-    assert!(html.contains("&#60;!-- note --&#62;"));
     assert!(html.contains("&lt;mark&gt;Ctrl&lt;/mark&gt;"));
     assert!(html.contains(
         "&#60;table&#62;&#60;tr&#62;&#60;td&#62;x&#60;/td&#62;&#60;/tr&#62;&#60;/table&#62;"
@@ -419,13 +417,37 @@ fn github_html_shows_comments_and_unsupported_tags_as_source() {
 }
 
 #[test]
+fn github_html_hides_comments_like_github() {
+    let html = render(
+        "<!-- zqhide1 -->\n\nx<!-- zqhide2 > b -->y<!--> <!---> z\n\n<p><b>p</b></p>\n<!-- zqhide3 -->\n\n<!-- unclosed\n\nzqhide4\n",
+    );
+
+    assert!(!html.contains("zqhide"), "{html}");
+    assert!(
+        !html.contains("&lt;!") && !html.contains("&#60;!"),
+        "{html}"
+    );
+    assert!(html.contains("<p>xy  z</p>"), "{html}");
+    assert!(html.contains("<p><b>p</b></p>"), "{html}");
+
+    let html = render("<div>a < 2 <!-- zqhide5 -->b<!-- zqhide6 --!>e<!-- zqhide7 --->g</div>\n");
+
+    assert!(!html.contains("zqhide"), "{html}");
+    assert!(html.contains("<div>a &lt; 2 beg</div>"), "{html}");
+
+    let html = render("<div>a < 2 <!-- zqhide8\n");
+
+    assert!(!html.contains("zqhide"), "{html}");
+}
+
+#[test]
 fn github_html_shows_a_mixed_html_block_whole_as_source_with_its_line_breaks() {
-    let source = "<div align=\"center\">\n  <img src=\"a.png\" alt=\"A\">\n  <!-- note\n    indented -->\n  &copy;\n</div>\n\n<p align=\"center\">ok</p>\n";
+    let source = "<div align=\"center\">\n  <img src=\"a.png\" alt=\"A\">\n  <mark>note\n    indented</mark>\n  &copy;\n</div>\n\n<p align=\"center\">ok</p>\n";
 
     let html = render(source);
 
     assert!(html.contains(
-        "<div class=\"doctty-html-source\">&#60;div align=&#34;center&#34;&#62;\n  &#60;img src=&#34;a.png&#34; alt=&#34;A&#34;&#62;\n  &#60;!-- note\n    indented --&#62;\n  &#38;copy;\n&#60;/div&#62;</div>"
+        "<div class=\"doctty-html-source\">&#60;div align=&#34;center&#34;&#62;\n  &#60;img src=&#34;a.png&#34; alt=&#34;A&#34;&#62;\n  &#60;mark&#62;note\n    indented&#60;/mark&#62;\n  &#38;copy;\n&#60;/div&#62;</div>"
     ));
     assert!(!html.contains("<img src=\"a.png\""));
     assert!(html.contains(r#"<p align="center">ok</p>"#));
@@ -456,9 +478,9 @@ fn github_html_does_not_read_a_longer_tag_name_as_a_supported_one() {
 
 #[test]
 fn github_html_drops_the_line_ending_of_a_crlf_source_block() {
-    let html = render("<!-- x -->\r\n\r\npara\r\n");
+    let html = render("<?x ?>\r\n\r\npara\r\n");
 
-    assert!(html.contains("<div class=\"doctty-html-source\">&#60;!-- x --&#62;</div>"));
+    assert!(html.contains("<div class=\"doctty-html-source\">&#60;?x ?&#62;</div>"));
 }
 
 #[test]
