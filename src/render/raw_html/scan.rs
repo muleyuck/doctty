@@ -40,6 +40,40 @@ impl QuoteEnds {
     }
 }
 
+/// Byte length of the comment at the start of `html`, read as browsers do:
+/// `<!-->` and `<!--->` close at once, `-->` or `--!>` closes it, and a
+/// comment left open runs to the end, which hides the rest of the block as
+/// github.com does.
+pub(crate) fn html_comment_len(html: &str) -> Option<usize> {
+    let body = html.strip_prefix("<!--")?;
+    let len = if body.starts_with('>') {
+        1
+    } else if body.starts_with("->") {
+        2
+    } else {
+        comment_end(body)
+    };
+    Some(4 + len)
+}
+
+/// Byte length of `body` up to and including the `-->` or `--!>` that
+/// closes the comment, or all of it when nothing does.
+fn comment_end(body: &str) -> usize {
+    let mut from = 0;
+    while let Some(index) = body[from..].find("--") {
+        let at = from + index;
+        let after = &body[at + 2..];
+        if after.starts_with('>') {
+            return at + 3;
+        }
+        if after.starts_with("!>") {
+            return at + 4;
+        }
+        from = at + 1;
+    }
+    body.len()
+}
+
 /// Byte length of the tag at the start of `html`. Comments and
 /// declarations are not tags.
 ///

@@ -319,7 +319,6 @@ fn shows_a_block_without_supported_tags_as_its_source() {
         "<ul>\n  <li>first</li>\n</ul>\n",
         "<pre>\n  code\n</pre>\n",
         "<hr>\n",
-        "<!-- note -->\n",
         "<script>alert(1)</script>\n",
         "<style>.x { color: red }</style>\n",
     ] {
@@ -335,12 +334,11 @@ fn shows_a_block_without_supported_tags_as_its_source() {
 fn shows_a_whole_html_block_as_source_when_any_part_is_unsupported() {
     for source in [
         "<p>Press <mark>Ctrl</mark></p>",
-        "<div align=\"center\">\n  <img src=\"a.png\" alt=\"A\">\n  <!-- note\n    indented -->\n</div>",
-        "<div><!-- a\n  b --><span\n    title=\"x\">y</span></div>",
+        "<div align=\"center\">\n  <img src=\"a.png\" alt=\"A\">\n  <mark>note\n    indented</mark>\n</div>",
+        "<div><mark>a\n  b</mark><span\n    title=\"x\">y</span></div>",
         "<div>\n<!DOCTYPE html>\n</div>",
         "<div>\n<?php echo 1; ?>\n</div>",
         "<div>\n<![CDATA[x]]>\n</div>",
-        "<div>\n<!-- x -->\n</div>  ",
         "<p><a href=\"javascript:alert(1)\">x</a></p>",
         "<p><img src=\"javascript:x\" alt=\"A\"></p>",
         "<img alt=\"A\">",
@@ -354,11 +352,35 @@ fn shows_a_whole_html_block_as_source_when_any_part_is_unsupported() {
 }
 
 #[test]
-fn keeps_unsupported_inline_tags_and_comments_as_source() {
+fn keeps_unsupported_inline_tags_as_source() {
     assert_eq!(
-        paragraph_texts("Press <mark>Ctrl</mark>+<mark>C</mark><!-- note -->. H<sub>2</sub>O\n"),
-        vec!["Press <mark>Ctrl</mark>+<mark>C</mark><!-- note -->. H2O"]
+        paragraph_texts("Press <mark>Ctrl</mark>+<mark>C</mark>. H<sub>2</sub>O\n"),
+        vec!["Press <mark>Ctrl</mark>+<mark>C</mark>. H2O"]
     );
+}
+
+#[test]
+fn hides_html_comments_like_github() {
+    assert_eq!(
+        paragraph_texts("a\n\n<!-- hidden -->\n\n<!--\nmulti\nline\n-->\n\nb\n"),
+        vec!["a", "b"]
+    );
+    assert_eq!(
+        paragraph_texts("x<!-- a > b -->y <!-- in\nline -->z<!-->w<!--->v\n"),
+        vec!["xy zwv"]
+    );
+    assert_eq!(paragraph_texts("<!-- c --> after\n"), vec!["after"]);
+    assert_eq!(
+        paragraph_texts("<p><b>x</b></p>\n<!-- note -->\n"),
+        vec!["x"]
+    );
+    assert_eq!(
+        paragraph_texts("<div>a < 2 <!-- c -->b<!-- d --!>e<!-- f --->g</div>\n"),
+        vec!["a < 2 beg"]
+    );
+    assert_eq!(paragraph_texts("<div>a < 2 <!-- c\n"), vec!["a < 2"]);
+    // GitHub hides an unclosed comment and everything after it.
+    assert_eq!(paragraph_texts("a\n\n<!-- unclosed\n\nmore\n"), vec!["a"]);
 }
 
 #[test]
@@ -434,11 +456,13 @@ fn keeps_less_than_signs_and_broken_tags_as_text() {
 #[test]
 fn handles_long_blocks_of_unclosed_tags_and_quotes() {
     for unit in [
-        "x <a ", "<a b=\"", "<a b='", "<a\"=\"", "<A \"x=", "<mark>", "<!--",
+        "x <a ", "<a b=\"", "<a b='", "<a\"=\"", "<A \"x=", "<mark>", "<!-- -",
     ] {
         for tail in ["", "\"<x"] {
             let source = format!("<div>{}{tail}</div>\n", unit.repeat(20_000));
-            assert_eq!(paragraph_texts(&source).len(), 1, "unit: {unit}");
+            // An unclosed comment hides the rest of its block.
+            let expected = usize::from(!unit.starts_with("<!--"));
+            assert_eq!(paragraph_texts(&source).len(), expected, "unit: {unit}");
         }
     }
 }
@@ -511,8 +535,8 @@ fn does_not_stack_line_breaks_from_inline_block_tags() {
 #[test]
 fn drops_the_line_ending_of_a_crlf_source_block() {
     assert_eq!(
-        paragraph_texts("<!-- x\r\n  y -->\r\n\r\npara\r\n"),
-        vec!["<!-- x\r\n  y -->", "para"]
+        paragraph_texts("<?x\r\n  y ?>\r\n\r\npara\r\n"),
+        vec!["<?x\r\n  y ?>", "para"]
     );
 }
 
