@@ -2153,15 +2153,15 @@ mod renderer_viewer {
     }
 
     // What the pane image budget leaves for WebKit tiles once every preview
-    // slot is filled. Extreme viewports keep at least a third for tiles.
+    // slot is filled: at least a third, as raster_size caps the previews.
     fn tile_budget_bytes(viewport_width: u32, viewport_height: u32, pane_budget: usize) -> usize {
         let (preview_width, preview_height) =
-            hybrid_image_preview::raster_size(viewport_width, viewport_height);
+            hybrid_image_preview::raster_size(viewport_width, viewport_height, pane_budget);
         let previews = hybrid_image_preview::MAX_PREVIEW_CACHE
             * preview_width as usize
             * preview_height as usize
             * 4;
-        pane_budget.saturating_sub(previews).max(pane_budget / 3)
+        pane_budget.saturating_sub(previews)
     }
 
     // Every tile in a geometry has the same size. At least two slots keep the
@@ -2396,11 +2396,8 @@ mod renderer_viewer {
         input_watcher: &mut Option<InputWatcher>,
     ) -> Result<(ViewerExit, SwiftProcess)> {
         let mut document_height = initial.document_height;
-        let tile_budget = tile_budget_bytes(
-            viewport_width,
-            viewport_height,
-            pane_image_budget_bytes(std::env::var_os("HERDR_ENV").as_deref()),
-        );
+        let pane_budget = pane_image_budget_bytes(std::env::var_os("HERDR_ENV").as_deref());
+        let tile_budget = tile_budget_bytes(viewport_width, viewport_height, pane_budget);
         let latest_position = Arc::new(AtomicU64::new(initial_position.to_bits()));
         let read_root = swift.read_root.clone();
         let (requests, responses, webkit_worker) = spawn_worker(
@@ -2416,6 +2413,7 @@ mod renderer_viewer {
                 scene,
                 viewport_width,
                 viewport_height,
+                hybrid_image_preview::raster_size(viewport_width, viewport_height, pane_budget),
                 Arc::clone(&latest_position),
                 read_root,
             );
@@ -2590,7 +2588,7 @@ mod renderer_viewer {
                                 columns,
                                 rows,
                                 tile.width,
-                                hybrid_image_preview::Tile::viewport_height_px(viewport_height),
+                                tile.viewport_height_px(),
                                 tile.source_y(position, viewport_height),
                             )?;
                             if let Some(old_id) = placed_preview_id
@@ -5281,7 +5279,8 @@ mod renderer_viewer {
         }
 
         fn preview_reserve(width: u32, height: u32) -> usize {
-            let (preview_width, preview_height) = hybrid_image_preview::raster_size(width, height);
+            let (preview_width, preview_height) =
+                hybrid_image_preview::raster_size(width, height, HERDR);
             hybrid_image_preview::MAX_PREVIEW_CACHE
                 * preview_width as usize
                 * preview_height as usize
@@ -5358,8 +5357,14 @@ mod renderer_viewer {
         #[test]
         fn snapshot_pixel_width_keeps_tiles_and_previews_within_the_pane_budget() {
             // 204x57 cells at 2856 px: 36.5 MB tiles plus 3 MB previews.
-            // 5K full screen: previews alone are 22 MB.
-            for (width, height, pixels) in [(1632, 912, 2856), (2560, 1440, 5120)] {
+            // 5K full screen: previews alone are 22 MB. The last two panes had
+            // previews of over 40 MiB, more than the budget leaves for them.
+            for (width, height, pixels) in [
+                (1632, 912, 2856),
+                (2560, 1440, 5120),
+                (4000, 2280, 5000),
+                (4000, 4800, 5000),
+            ] {
                 let pixel_width = snapshot_pixel_width(width, height, pixels, HERDR);
                 assert!(pixel_width > 0 && pixel_width < pixels);
                 let per_tile = tile_budget_bytes(width, height, HERDR) / 3;
