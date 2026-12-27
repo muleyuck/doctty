@@ -531,6 +531,46 @@ mod renderer_viewer {
         }
     }
 
+    // CSS size of a viewport `columns` by `rows` cells. Width stays 8 px per
+    // column so the page wraps as before. Kitty stretches the image to fill
+    // the cells, so the height follows the cells' real shape; a terminal that
+    // reports no pixel size is taken to have 1:2 cells.
+    fn viewport_size(
+        columns: u16,
+        rows: u16,
+        window: io::Result<terminal::WindowSize>,
+    ) -> (u32, u32) {
+        let width = u32::from(columns.max(1)).saturating_mul(8);
+        let fallback = u32::from(rows).saturating_mul(16);
+        let height = window
+            .ok()
+            .filter(|window| {
+                window.width > 0 && window.height > 0 && window.columns > 0 && window.rows > 0
+            })
+            .map_or(fallback, |window| {
+                let cell_width = f64::from(window.width) / f64::from(window.columns);
+                let cell_height = f64::from(window.height) / f64::from(window.rows);
+                (f64::from(rows) * 8.0 * cell_height / cell_width).round() as u32
+            });
+        (width, height.max(1))
+    }
+
+    // Whether a resize to `resized_to` (columns and rows, status row included)
+    // needs a new viewport. A font change can keep the grid and still change
+    // the cell shape, and with it the viewport height.
+    fn viewport_changed(
+        columns: u16,
+        rows: u16,
+        viewport_height: u32,
+        resized_to: (u16, u16),
+        window: io::Result<terminal::WindowSize>,
+    ) -> bool {
+        let (new_columns, total_rows) = resized_to;
+        let new_rows = total_rows.saturating_sub(1).max(1);
+        (new_columns, new_rows) != (columns, rows)
+            || viewport_size(new_columns, new_rows, window).1 != viewport_height
+    }
+
     // Extra resolution is only downscaled by the terminal, but Herdr drops
     // images over a 30 MiB base64 budget. 0 keeps WebKit's backing scale.
     fn terminal_pixel_width() -> u32 {
@@ -2713,7 +2753,13 @@ mod renderer_viewer {
                     }
                     let key = match event::read()? {
                         Event::Resize(new_cols, new_rows) => {
-                            if (new_cols, new_rows) != (columns, rows.saturating_add(1)) {
+                            if viewport_changed(
+                                columns,
+                                rows,
+                                viewport_height,
+                                (new_cols, new_rows),
+                                terminal::window_size(),
+                            ) {
                                 exit = ViewerExit::Resized(reading_fraction(
                                     position,
                                     document_height,
@@ -2836,7 +2882,7 @@ mod renderer_viewer {
         let mut progress = 0.0;
 
         let mut swift: Option<SwiftProcess> = None;
-        let mut last_geometry: Option<(u16, u16, u32)> = None;
+        let mut last_geometry: Option<(u32, u32, u32)> = None;
         let mut resize_count = 0_usize;
         let mut reloaded = false;
         let mut input_watcher: Option<InputWatcher> = None;
@@ -2844,8 +2890,7 @@ mod renderer_viewer {
             loop {
                 let (columns, total_rows) = terminal::size()?;
                 let rows = total_rows.saturating_sub(1).max(1);
-                let width = u32::from(columns.max(1)).saturating_mul(8);
-                let height = u32::from(rows).saturating_mul(16);
+                let (width, height) = viewport_size(columns, rows, terminal::window_size());
                 let pixel_width = snapshot_pixel_width(
                     width,
                     height,
@@ -2853,7 +2898,7 @@ mod renderer_viewer {
                     pane_image_budget_bytes(std::env::var_os("HERDR_ENV").as_deref()),
                 );
                 let mut helper = if let Some(mut existing) = swift.take() {
-                    if last_geometry != Some((columns, rows, pixel_width)) {
+                    if last_geometry != Some((width, height, pixel_width)) {
                         let response = existing.request(&json!({
                             "type": "resize", "width": width, "height": height,
                             "pixelWidth": pixel_width
@@ -2866,7 +2911,7 @@ mod renderer_viewer {
                 } else {
                     launch_helper(&page, &output, width, height, pixel_width)?
                 };
-                last_geometry = Some((columns, rows, pixel_width));
+                last_geometry = Some((width, height, pixel_width));
                 let geometry = helper.request(&json!({"type": "dimensions"}))?;
                 if geometry["kind"] != "dimensions" {
                     bail!("unexpected WebKit dimensions reply: {geometry}");
@@ -3090,8 +3135,7 @@ mod renderer_viewer {
         let output = work.path().join("viewport.rgbz");
         let (cols, total_rows) = terminal::size()?;
         let rows = total_rows.saturating_sub(1).max(1);
-        let width = u32::from(cols).saturating_mul(8);
-        let height = u32::from(rows).saturating_mul(16);
+        let (width, height) = viewport_size(cols, rows, terminal::window_size());
         eprintln!("Starting persistent WKWebView (initial Swift compilation may take time)...");
         let (mut swift, ready) = accept_ready(SwiftProcess::start(
             &page,
@@ -5252,6 +5296,40 @@ mod renderer_viewer {
                     HERDR
                 );
             }
+        }
+
+        #[test]
+        fn viewport_height_follows_the_terminal_cell_shape() {
+            let window = |width, height| terminal::WindowSize {
+                rows: 41,
+                columns: 100,
+                width,
+                height,
+            };
+            // 10x24 px cells: 40 rows show 40 * 8 * 2.4 CSS px, not 40 * 16.
+            assert_eq!(viewport_size(100, 40, Ok(window(1000, 984))), (800, 768));
+            assert_eq!(viewport_size(100, 40, Ok(window(1000, 820))), (800, 640));
+            // Without a pixel size the cells are taken as 1:2.
+            assert_eq!(viewport_size(100, 40, Ok(window(0, 0))), (800, 640));
+            assert_eq!(
+                viewport_size(100, 40, Err(io::Error::other("no size"))),
+                (800, 640)
+            );
+        }
+
+        #[test]
+        fn a_resize_that_only_changes_the_cell_shape_needs_a_new_viewport() {
+            let window = |height| {
+                Ok(terminal::WindowSize {
+                    rows: 41,
+                    columns: 100,
+                    width: 1000,
+                    height,
+                })
+            };
+            assert!(!viewport_changed(100, 40, 768, (100, 41), window(984)));
+            assert!(viewport_changed(100, 40, 768, (100, 41), window(1148)));
+            assert!(viewport_changed(100, 40, 768, (120, 41), window(984)));
         }
 
         #[test]
