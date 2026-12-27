@@ -64,8 +64,8 @@ fn character_reference_len(text: &str) -> Option<usize> {
             (0, |c| c.is_ascii_alphanumeric())
         };
     let body = &text[prefix_len..];
-    let end = body.find(';')?;
-    (end > 0 && body[..end].chars().all(is_digit)).then_some(prefix_len + end + 1)
+    let end = body.find(|c| !is_digit(c))?;
+    (end > 0 && body[end..].starts_with(';')).then_some(prefix_len + end + 1)
 }
 
 #[cfg(test)]
@@ -77,6 +77,16 @@ mod tests {
         write_raw_html(&mut html, literal)
             .unwrap_or_else(|error| panic!("writing failed: {error}"));
         html
+    }
+
+    #[test]
+    fn ampersands_without_a_reference_are_scanned_once() {
+        // Searching the rest of the block for each `;` took 8 s here.
+        let text = "&x".repeat(400_000);
+        let started = std::time::Instant::now();
+        let html = raw_html(&text);
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
+        assert_eq!(html, "&amp;x".repeat(400_000));
     }
 
     #[test]
