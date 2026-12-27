@@ -28,7 +28,6 @@ pub(crate) const PAGE_URL_SCHEME: &str = "doctty-file";
 pub(crate) const FIRST_PREVIEW_ID: u32 = 94_001;
 pub(crate) const LAST_PREVIEW_ID: u32 = 94_004;
 pub(crate) const MAX_PREVIEW_CACHE: usize = 3;
-const SCALE: f64 = 0.5;
 const CHUNK_SIZE: usize = 4096;
 
 #[derive(Clone, Debug, Default)]
@@ -91,15 +90,16 @@ impl Tile {
     }
 
     pub(crate) fn source_y(self, position: f64, viewport_height: u32) -> u32 {
-        ((position - self.origin) * SCALE)
+        let scale = f64::from(self.height) / (f64::from(viewport_height.max(1)) * 2.0);
+        ((position - self.origin) * scale)
             .round()
             .max(0.0)
-            .min(f64::from(self.height) - (f64::from(viewport_height) * SCALE).round())
-            as u32
+            .min(f64::from(self.height - self.viewport_height_px())) as u32
     }
 
-    pub(crate) fn viewport_height_px(viewport_height: u32) -> u32 {
-        (f64::from(viewport_height) * SCALE).round().max(1.0) as u32
+    /// Image height of one viewport; a tile is two viewports tall.
+    pub(crate) fn viewport_height_px(self) -> u32 {
+        self.height.div_ceil(2)
     }
 }
 
@@ -159,6 +159,7 @@ pub(crate) fn spawn(
     scene: Scene,
     viewport_width: u32,
     viewport_height: u32,
+    raster: (u32, u32),
     latest_position: Arc<AtomicU64>,
     read_root: PathBuf,
 ) -> (Sender<Request>, Receiver<Response>, thread::JoinHandle<()>) {
@@ -182,6 +183,7 @@ pub(crate) fn spawn(
                     request.origin,
                     viewport_width,
                     viewport_height,
+                    raster,
                     &mut thumbnails,
                 ) {
                     Ok((png, width, height)) => {
@@ -571,10 +573,18 @@ fn load_thumbnail(root: &Path, src: &str, width: u32, height: u32) -> Option<Pix
 
 static SYSTEM_FONTS: LazyLock<usvg::FontdbResolver> = LazyLock::new(usvg::FontdbResolver::system);
 
-/// Pixel size of one preview tile for a viewport, shared with the renderer's
-/// terminal image budget.
-pub(crate) fn raster_size(width: u32, height: u32) -> (u32, u32) {
-    (width.div_ceil(2).clamp(1, 2048), height.clamp(1, 4096))
+/// Pixel size of one preview tile for a viewport. A full preview cache takes
+/// at most two thirds of `pane_budget`, the decoded bytes that previews and
+/// WebKit tiles share, so very large viewports get coarser previews.
+pub(crate) fn raster_size(width: u32, height: u32, pane_budget: usize) -> (u32, u32) {
+    let (width, height) = (width.div_ceil(2).clamp(1, 2048), height.clamp(1, 4096));
+    let max_pixels = pane_budget / 3 * 2 / MAX_PREVIEW_CACHE / 4;
+    let shrink = (max_pixels as f64 / (f64::from(width) * f64::from(height))).sqrt();
+    if shrink >= 1.0 {
+        return (width, height);
+    }
+    let scaled = |side: u32| ((f64::from(side) * shrink) as u32).max(1);
+    (scaled(width), scaled(height))
 }
 
 fn render_png(
@@ -582,9 +592,9 @@ fn render_png(
     origin: f64,
     width: u32,
     height: u32,
+    (out_width, out_height): (u32, u32),
     thumbnails: &mut Thumbnails,
 ) -> Result<(Vec<u8>, u32, u32)> {
-    let (out_width, out_height) = raster_size(width, height);
     let svg = preview_svg(scene, origin, width, height);
     let options = Options {
         font_family: "Helvetica".to_string(),
@@ -714,9 +724,36 @@ mod tests {
         assert_eq!(tile.source_y(1000.0, viewport), 0);
         assert_eq!(tile.source_y(1500.0, viewport), 250);
         assert_eq!(tile.source_y(2000.0, viewport), 500);
-        assert_eq!(Tile::viewport_height_px(viewport), 500);
+        assert_eq!(tile.viewport_height_px(), 500);
         assert_eq!(tile_origin(49000.0, viewport, 50000.0), 48000.0);
         assert_eq!(tile_origin(0.0, viewport, 1000.0), 0.0);
+    }
+
+    #[test]
+    fn crops_a_shrunken_tile_at_its_own_scale() {
+        // Two 4800 px viewports drawn into 4096 image pixels.
+        let viewport = 4800;
+        let tile = Tile {
+            id: FIRST_PREVIEW_ID,
+            origin: 9600.0,
+            width: 400,
+            height: 4096,
+        };
+        assert_eq!(tile.viewport_height_px(), 2048);
+        assert_eq!(tile.source_y(9600.0, viewport), 0);
+        assert_eq!(tile.source_y(12000.0, viewport), 1024);
+        assert_eq!(tile.source_y(14400.0, viewport), 2048);
+    }
+
+    #[test]
+    fn preview_size_shrinks_only_when_the_budget_requires_it() {
+        const MIB: usize = 1024 * 1024;
+        assert_eq!(raster_size(2560, 1440, 60 * MIB), (1280, 1440));
+        assert_eq!(raster_size(4000, 2280, 256 * MIB), (2000, 2280));
+        let (width, height) = raster_size(4000, 2280, 60 * MIB);
+        assert!(width < 2000 && height < 2280);
+        let aspect = f64::from(width) / f64::from(height);
+        assert!((aspect - 2000.0 / 2280.0).abs() < 0.001);
     }
 
     #[test]
@@ -947,7 +984,14 @@ mod tests {
             }],
         };
         let dir = tempfile::tempdir()?;
-        let (png, _, _) = render_png(&scene, 0.0, 400, 200, &mut Thumbnails::new(dir.path()))?;
+        let (png, _, _) = render_png(
+            &scene,
+            0.0,
+            400,
+            200,
+            (200, 200),
+            &mut Thumbnails::new(dir.path()),
+        )?;
         let decoded = image::load_from_memory(&png)?.into_rgba8();
         assert!(
             decoded
@@ -982,17 +1026,17 @@ mod tests {
             }],
         };
         let mut thumbnails = Thumbnails::new(dir.path());
-        let (png, _, _) = render_png(&scene, 0.0, 400, 200, &mut thumbnails)?;
+        let (png, _, _) = render_png(&scene, 0.0, 400, 200, (200, 200), &mut thumbnails)?;
         let decoded = image::load_from_memory(&png)?.into_rgba8();
         assert_eq!(decoded.get_pixel(10, 10).0, [255, 0, 0, 255]);
         assert_eq!(thumbnails.cache.len(), 1);
-        render_png(&scene, 0.0, 400, 200, &mut thumbnails)?;
+        render_png(&scene, 0.0, 400, 200, (200, 200), &mut thumbnails)?;
         assert_eq!(thumbnails.cache.len(), 1, "the thumbnail is decoded once");
 
         // The same image is off limits once it lies outside the read root.
         let other_root = tempfile::tempdir()?;
         let mut confined = Thumbnails::new(other_root.path());
-        let (png, _, _) = render_png(&scene, 0.0, 400, 200, &mut confined)?;
+        let (png, _, _) = render_png(&scene, 0.0, 400, 200, (200, 200), &mut confined)?;
         let decoded = image::load_from_memory(&png)?.into_rgba8();
         assert_ne!(decoded.get_pixel(10, 10).0, [255, 0, 0, 255]);
         Ok(())
@@ -1049,7 +1093,7 @@ mod tests {
         negative.items[2].cells[0].padding_left = 13.0;
         let _ = preview_svg(&negative, 0.0, 800, 400);
         let mut thumbnails = Thumbnails::new(Path::new("/nonexistent"));
-        render_png(&scene, 0.0, 800, 400, &mut thumbnails)?;
+        render_png(&scene, 0.0, 800, 400, (400, 400), &mut thumbnails)?;
         Ok(())
     }
 
