@@ -11,7 +11,9 @@ use crate::{
     core::config::MermaidMode,
     io::mermaid_cli::MermaidCliRenderer,
     render::{
-        markdown::first_link, markdown_pipeline::gfm_options, raw_html::is_html_source_block,
+        markdown::first_link,
+        markdown_pipeline::{gfm_options, keep_image_shortcodes_as_text},
+        raw_html::is_html_source_block,
     },
 };
 
@@ -117,6 +119,7 @@ pub fn build_github_page(
 
     let arena = Arena::new();
     let root = parse_document(&arena, source, &options);
+    keep_image_shortcodes_as_text(root);
     // Before the Mermaid rewrite, so the AST is exactly what `gfm_options`
     // parses; the render-only options set above do not change parsing.
     let first_link = first_link(root);

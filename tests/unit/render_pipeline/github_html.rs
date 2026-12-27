@@ -551,3 +551,21 @@ fn github_html_takes_the_code_language_up_to_an_ascii_space() {
         "{html}"
     );
 }
+
+#[test]
+fn github_html_turns_shortcodes_into_emoji() {
+    let html = build_github_html(
+        "Ship it :rocket: at 10:30 :not-an-emoji:\n\n![before :smile: after](missing.png)\n",
+        std::path::Path::new("."),
+        Theme::Light,
+        MermaidMode::Disabled,
+    )
+    .unwrap_or_else(|error| panic!("html should render: {error}"));
+
+    assert!(
+        html.contains("Ship it 🚀 at 10:30 :not-an-emoji:"),
+        "{html}"
+    );
+    // github.com keeps a shortcode in an image description as written.
+    assert!(html.contains(r#"alt="before :smile: after""#), "{html}");
+}
