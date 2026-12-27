@@ -2,25 +2,35 @@ use std::fmt;
 
 use comrak::html::escape;
 
-use crate::render::raw_html::restore_raw_html_tag;
+use crate::render::raw_html::{html_comment_len, restore_raw_html_tag};
 
 /// Writes the raw HTML of one `HtmlBlock` or `HtmlInline` node: tags doctty
-/// supports become sanitized markup, and everything else shows as text.
+/// supports become sanitized markup, comments are hidden, and everything
+/// else shows as text.
 pub(super) fn write_raw_html(output: &mut dyn fmt::Write, literal: &str) -> fmt::Result {
     let mut rest = literal;
     while let Some(start) = rest.find('<') {
         write_text(output, &rest[..start])?;
         rest = &rest[start..];
-        // A tag runs from its `<` to the first `>`, as the plain-text view reads it.
-        let Some(end) = rest.find('>') else {
-            return escape(output, rest);
-        };
-        let tag = &rest[..=end];
-        match restore_raw_html_tag(tag) {
-            Some((_, html)) => output.write_str(&html)?,
-            None => escape(output, tag)?,
+        if let Some(len) = html_comment_len(rest) {
+            rest = &rest[len..];
+            continue;
         }
-        rest = &rest[end + 1..];
+        // A tag runs from its `<` to the first `>`, as the plain-text view reads it.
+        let end = rest.find('>');
+        if let Some(end) = end
+            && let Some((_, html)) = restore_raw_html_tag(&rest[..=end])
+        {
+            output.write_str(&html)?;
+            rest = &rest[end + 1..];
+            continue;
+        }
+        // Text such as `a < 2 <!-- note -->` is not a tag: show it up to the
+        // comment, which the next round hides.
+        let span = end.map_or(rest.len(), |end| end + 1);
+        let shown = rest[1..span].find("<!--").map_or(span, |at| at + 1);
+        escape(output, &rest[..shown])?;
+        rest = &rest[shown..];
     }
     write_text(output, rest)
 }

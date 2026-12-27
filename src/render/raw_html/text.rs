@@ -2,7 +2,7 @@
 //! HTML blocks.
 
 use super::{
-    scan::{NotATag, QuoteEnds, html_tag_len},
+    scan::{NotATag, QuoteEnds, html_comment_len, html_tag_len},
     tag::{RawHtmlTag, TextStyle, classify_raw_html_tag},
 };
 use crate::core::document::{BlockKind, InlineSegment, InlineStyle};
@@ -186,13 +186,16 @@ impl PlainTextOut for InlineOut<'_> {
 
 /// Comrak emits each inline tag as its own node, so only the tag itself is
 /// handled here; the text between tags arrives as ordinary text nodes.
-/// Unsupported tags and comments are kept as their source.
+/// Comments are hidden and unsupported tags are kept as their source.
 pub(crate) fn collect_inline_html(
     literal: &str,
     style: InlineStyle,
     parts: &mut Vec<InlineSegment>,
     state: &mut InlineHtmlState,
 ) {
+    if html_comment_len(literal).is_some() {
+        return;
+    }
     let supported = html_tag_len(literal, QuoteEnds::of(literal))
         .ok()
         .and_then(|len| {
@@ -340,11 +343,12 @@ impl PlainTextOut for BlockOut {
 
 /// Plain-text rendering of an HTML block, or `None` when the block must be
 /// shown as its source: it holds a tag that doctty does not support, a
-/// comment or another `<!`/`<?` construct, or no tag at all. Rendering only
-/// part of a block would leave a mix the reader cannot make sense of.
+/// `<!`/`<?` construct other than a comment, or neither a tag nor a comment.
+/// Rendering only part of a block would leave a mix the reader cannot make
+/// sense of. Comments are hidden, as github.com hides them.
 pub(crate) fn html_to_text(html: &str) -> Option<HtmlBlockText> {
     let mut out = BlockOut::default();
-    let mut has_supported_tag = false;
+    let mut has_markup = false;
     let mut rest = html;
     // Input before this offset is known not to hold a tag.
     let mut text_until = 0;
@@ -366,6 +370,11 @@ pub(crate) fn html_to_text(html: &str) -> Option<HtmlBlockText> {
             rest = &rest[1..];
             continue;
         }
+        if let Some(len) = html_comment_len(rest) {
+            rest = &rest[len..];
+            has_markup = true;
+            continue;
+        }
         if rest.starts_with("<!") || rest.starts_with("<?") {
             return None;
         }
@@ -379,11 +388,11 @@ pub(crate) fn html_to_text(html: &str) -> Option<HtmlBlockText> {
         let source = &rest[..len];
         rest = &rest[len..];
         apply_tag(&mut out, classify_raw_html_tag(source)?, source);
-        has_supported_tag = true;
+        has_markup = true;
     }
     out.push_source_text(rest);
 
-    has_supported_tag.then(|| out.finish())
+    has_markup.then(|| out.finish())
 }
 
 /// Reads attribute `name` from the source of one start tag, following the
