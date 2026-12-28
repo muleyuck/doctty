@@ -39,7 +39,7 @@ jobs:
   preview-bundle:
     # Initial release target: Apple Silicon only. Intel can be revisited
     # when there is concrete user demand and validation capacity.
-    runs-on: macos-26
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
       - uses: muleyuck/github-actions/actions/rust/setup@v1

@@ -24,4 +24,4 @@ jobs:
       # compiles, lints or tests them.
       test-command: make ci-macos
       install-args: rust
-      runs-on: macos-latest
+      runs-on: macos-15
