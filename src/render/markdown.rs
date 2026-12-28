@@ -362,6 +362,15 @@ fn collect_text_segments<'a>(
             if html.follows_block_break(parts) {
                 return;
             }
+            // A soft break is only a space on github.com, so it adds no blank
+            // line after `<br>` or a tag without text, such as `<a id="x"></a>`.
+            let at_line_start = parts
+                .iter()
+                .rfind(|part| !part.text.is_empty())
+                .is_none_or(|part| part.text.ends_with('\n'));
+            if at_line_start && matches!(node.data.borrow().value, NodeValue::SoftBreak) {
+                return;
+            }
             parts.push(InlineSegment {
                 text: "\n".to_string(),
                 style: leaf_style,

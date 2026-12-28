@@ -318,7 +318,6 @@ fn shows_a_block_without_supported_tags_as_its_source() {
     for source in [
         "<ul>\n  <li>first</li>\n</ul>\n",
         "<pre>\n  code\n</pre>\n",
-        "<hr>\n",
         "<script>alert(1)</script>\n",
         "<style>.x { color: red }</style>\n",
     ] {
@@ -335,7 +334,7 @@ fn shows_a_whole_html_block_as_source_when_any_part_is_unsupported() {
     for source in [
         "<p>Press <mark>Ctrl</mark></p>",
         "<div align=\"center\">\n  <img src=\"a.png\" alt=\"A\">\n  <mark>note\n    indented</mark>\n</div>",
-        "<div><mark>a\n  b</mark><span\n    title=\"x\">y</span></div>",
+        "<div><mark>a\n  b</mark><bdi\n    title=\"x\">y</bdi></div>",
         "<div>\n<!DOCTYPE html>\n</div>",
         "<div>\n<?php echo 1; ?>\n</div>",
         "<div>\n<![CDATA[x]]>\n</div>",
@@ -385,12 +384,11 @@ fn hides_html_comments_like_github() {
 
 #[test]
 fn supports_exactly_the_tags_the_rich_view_restores() {
-    // The rich view restores only lower-case tags with double-quoted
-    // attribute values, so plain-text output treats the others as source.
+    // The rich view restores only lower-case tags, so plain-text output
+    // treats the others as source.
     for source in [
         "<DIV>x</DIV>",
         "<p align=\"justify\">x</p>",
-        "<img src='a.png' alt='A'>",
         "<div>before<img-foo data-x=\"1\" src=\"a.png\" alt=\"A\">after</div>",
         "<div><a-b href=\"https://example.com\">x</a-b></div>",
         "<div><sourcex srcset=\"a.png\"></div>",
@@ -407,9 +405,62 @@ fn supports_exactly_the_tags_the_rich_view_restores() {
     // Inline HTML in a paragraph is judged tag by tag; the lone `</a>` is
     // supported there.
     assert_eq!(
-        paragraph_texts("<a name=\"x\">x</a>\n"),
-        vec!["<a name=\"x\">x"]
+        paragraph_texts("<a href=\"javascript:x\">x</a>\n"),
+        vec!["<a href=\"javascript:x\">x"]
     );
+}
+
+#[test]
+fn renders_link_targets_rules_and_wrappers_as_github_does() {
+    for (source, expected) in [
+        ("<a name=\"x\">x</a> y", "x y"),
+        ("<a id=\"top\"></a>\ntext", "text"),
+        ("one\n<a id=\"x\"></a>\ntwo", "one\ntwo"),
+        ("a<br>\nb", "a\nb"),
+        ("a<br>  \nb", "a\n\nb"),
+        ("x <a href=\"LICENSE\">MIT</a>", "x MIT <LICENSE>"),
+        ("x <a href='docs/a.md#b:c'>d</a>", "x d <docs/a.md#b:c>"),
+        ("x <span style=\"color:red\">y</span>", "x y"),
+        ("a<br clear=\"both\">b", "a\nb"),
+        ("x <a href=\"u\" title=\"A>B\">y</a>", "x y <u>"),
+        ("<hr>", "---"),
+        ("<div>a<hr width=\"50%\"/>b</div>", "a\n---\nb"),
+        ("x <img src=a.png width=100 alt='A \"b\"'> y", "x A \"b\" y"),
+        (
+            "<picture><source srcset=\"a.png\" width=\"9\"></picture>x",
+            "x",
+        ),
+    ] {
+        assert_eq!(
+            paragraph_texts(&format!("{source}\n")),
+            vec![expected.to_string()],
+            "source: {source}"
+        );
+    }
+}
+
+#[test]
+fn keeps_a_rule_next_to_an_html_image() {
+    assert_eq!(
+        paragraph_texts("<div><img src=\"a.png\" alt=\"A\"><hr></div>\n"),
+        vec!["A\n---"]
+    );
+}
+
+#[test]
+fn shows_links_with_an_unsafe_scheme_as_source() {
+    for href in [
+        "javascript:alert(1)",
+        " JavaScript:alert(1)",
+        "javascript&#58;alert(1)",
+        "javascript&colon;alert(1)",
+        "java&Tab;script:alert(1)",
+        "data:text/html,x",
+        "file:///etc/passwd",
+    ] {
+        let source = format!("<p><a href=\"{href}\">x</a></p>");
+        assert_eq!(paragraph_texts(&format!("{source}\n")), vec![source]);
+    }
 }
 
 #[test]

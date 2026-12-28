@@ -497,6 +497,35 @@ fn github_html_restores_common_readme_inline_tags() {
 }
 
 #[test]
+fn github_html_writes_attribute_values_between_double_quotes() {
+    let html = render(
+        "x <img src=a.png width=100 alt='A \" onerror=\"x'> <a href='LICENSE'>MIT</a>\n\n<a id=\"top\" onclick=\"x\"></a>\n\n<hr>\n",
+    );
+
+    assert!(html.contains(
+        r#"x <img src="a.png" width="100" alt="A &quot; onerror=&quot;x" /> <a href="LICENSE">MIT</a>"#
+    ));
+    // The two views agree on where a tag ends and which spaces it holds.
+    let cases = [
+        (
+            "x <a href=\"https://x.dev\" title=\"A>B\">y</a>",
+            "x <a href=\"https://x.dev\">y</a>",
+        ),
+        (
+            "x <img alt='a > b' src=a.png>",
+            r#"x <img src="a.png" alt="a &gt; b" />"#,
+        ),
+        ("x <a href=a\u{a0}>y</a>", "x <a href=\"a\u{a0}\">y</a>"),
+    ];
+    for (source, expected) in cases {
+        let html = render(&format!("{source}\n"));
+        assert!(html.contains(expected), "{source}");
+    }
+    assert!(html.contains("<a></a>"));
+    assert!(html.contains("<hr/>"));
+}
+
+#[test]
 fn github_page_first_link_matches_the_document_link_metadata() {
     let cases = [
         ("no links", "# Title\n\nplain text\n"),

@@ -1,6 +1,8 @@
 //! Which raw HTML tags doctty supports, and the sanitized form the rich view
 //! restores each one as.
 
+use super::scan::attributes;
+
 /// What a supported raw HTML tag does. This is the one list of supported
 /// tags: the rich view restores exactly these, and plain-text output matches
 /// on the kind, so adding a tag makes both views handle it.
@@ -10,14 +12,16 @@ pub(crate) enum RawHtmlTag {
     LineBreak,
     /// Start or end of a block element, such as `<div>` or `</p>`.
     Block,
-    /// `<a href>`.
+    /// `<hr>`.
+    Rule,
+    /// `<a>`, with or without `href`.
     LinkStart,
     /// `</a>`.
     LinkEnd,
     /// `<img>`.
     Image,
-    /// `<sub>`, `<sup>`, `<picture>` and `<source>`, which only wrap text or
-    /// images.
+    /// `<sub>`, `<sup>`, `<span>`, `<picture>` and `<source>`, which only wrap
+    /// text or images.
     Inline,
     /// Start (`open`) or end of a tag that styles its text, such as `<b>`.
     Style { style: TextStyle, open: bool },
@@ -54,41 +58,30 @@ pub(crate) fn classify_raw_html_tag(tag: &str) -> Option<RawHtmlTag> {
 /// The kind of the raw tag `tag` and the sanitized markup the rich view
 /// writes for it, or `None` when both views show it as text.
 pub(crate) fn restore_raw_html_tag(tag: &str) -> Option<(RawHtmlTag, String)> {
-    // A tag runs from its `<` to the first `>`, so a tag with `>` inside its
-    // attributes is never restored.
-    let inner = tag.strip_prefix('<')?.strip_suffix('>')?;
-    if inner.contains('>') {
-        return None;
-    }
-    let mut escaped = String::with_capacity(tag.len() + 16);
-    escaped.push_str("&lt;");
-    comrak::html::escape(&mut escaped, inner).ok()?;
-    escaped.push_str("&gt;");
-    restore_supported_tag(&escaped)
-}
+    // HTML trims only ASCII whitespace; NBSP belongs to an unquoted value.
+    let tag = tag.strip_prefix('<')?.strip_suffix('>')?.trim_ascii();
 
-fn restore_supported_tag(escaped_tag: &str) -> Option<(RawHtmlTag, String)> {
-    let tag = escaped_tag
-        .strip_prefix("&lt;")?
-        .strip_suffix("&gt;")?
-        .trim();
-    let decoded = tag.replace("&quot;", "\"").replace("&amp;", "&");
-    let decoded = decoded.trim();
-
-    let simple = match decoded {
-        "br" | "br/" | "br /" => Some((RawHtmlTag::LineBreak, "<br/>")),
+    let simple = match tag {
+        "/span" => Some((RawHtmlTag::Inline, "</span>")),
         "sub" => Some((RawHtmlTag::Inline, "<sub>")),
         "/sub" => Some((RawHtmlTag::Inline, "</sub>")),
         "sup" => Some((RawHtmlTag::Inline, "<sup>")),
         "/sup" => Some((RawHtmlTag::Inline, "</sup>")),
         "/picture" => Some((RawHtmlTag::Inline, "</picture>")),
         "/a" => Some((RawHtmlTag::LinkEnd, "</a>")),
-        _ => None,
+        _ => [
+            ("br", RawHtmlTag::LineBreak, "<br/>"),
+            ("hr", RawHtmlTag::Rule, "<hr/>"),
+            ("span", RawHtmlTag::Inline, "<span>"),
+        ]
+        .into_iter()
+        .find(|(name, ..)| strip_tag_name(tag, name).is_some())
+        .map(|(_, kind, html)| (kind, html)),
     };
     if let Some((kind, html)) = simple {
         return Some((kind, html.to_string()));
     }
-    if let Some(restored) = restore_style_tag(decoded) {
+    if let Some(restored) = restore_style_tag(tag) {
         return Some(restored);
     }
 
@@ -105,7 +98,7 @@ fn restore_supported_tag(escaped_tag: &str) -> Option<(RawHtmlTag, String)> {
     ];
     restored
         .into_iter()
-        .find_map(|(kind, restore)| restore(decoded).map(|html| (kind, html)))
+        .find_map(|(kind, restore)| restore(tag).map(|html| (kind, html)))
 }
 
 fn restore_style_tag(tag: &str) -> Option<(RawHtmlTag, String)> {
@@ -131,23 +124,17 @@ fn restore_block_tag(tag: &str) -> Option<String> {
         return Some(format!("<{name}>"));
     }
 
-    let parsed = parse_attributes_and_flags(attrs)?;
-    let align = parsed
-        .attrs
-        .iter()
-        .find(|(attr_name, _)| attr_name == "align")
-        .map(|(_, value)| value.as_str());
-
+    let attrs = parse_attributes(attrs);
     let mut output = format!("<{name}");
 
-    if let Some(value) = align {
+    if let Some(value) = find_attribute(&attrs, "align") {
         if !matches!(value, "left" | "center" | "right") {
             return None;
         }
         output.push_str(&format!(r#" align="{value}""#));
     }
 
-    if name == "details" && parsed.flags.iter().any(|flag| flag == "open") {
+    if name == "details" && find_attribute(&attrs, "open").is_some() {
         output.push_str(" open");
     }
 
@@ -160,18 +147,14 @@ fn restore_block_tag_close(tag: &str) -> Option<String> {
     BLOCK_TAGS.contains(&name).then(|| format!("</{name}>"))
 }
 
+/// An `<a>` without `href`, such as `<a name="x">`, marks a place to link to
+/// and shows only its text.
 fn restore_anchor(tag: &str) -> Option<String> {
-    let attrs = strip_tag_name(tag, "a")?.trim();
-    let attrs = parse_attributes_strict(attrs)?;
-    let href = attrs
-        .iter()
-        .find(|(name, _)| name == "href")
-        .map(|(_, value)| value.as_str())?;
-    if !is_safe_href(href) {
-        return None;
+    let attrs = parse_attributes(strip_tag_name(tag, "a")?);
+    match find_attribute(&attrs, "href") {
+        None => Some("<a>".to_string()),
+        Some(href) => is_safe_href(href).then(|| format!(r#"<a href="{href}">"#)),
     }
-
-    Some(format!(r#"<a href="{href}">"#))
 }
 
 fn restore_picture_tag(tag: &str) -> Option<String> {
@@ -186,9 +169,7 @@ fn restore_picture_tag(tag: &str) -> Option<String> {
 }
 
 fn restore_source_tag(tag: &str) -> Option<String> {
-    let body = strip_tag_name(tag, "source")?.trim();
-    let body = body.strip_suffix('/').unwrap_or(body).trim();
-    let attrs = parse_attributes_strict(body)?;
+    let attrs = parse_attributes(strip_tag_name(tag, "source")?);
 
     let mut result = String::from("<source");
     for (name, value) in &attrs {
@@ -200,7 +181,7 @@ fn restore_source_tag(tag: &str) -> Option<String> {
                 }
                 result.push_str(&format!(r#" {name}="{value}""#));
             }
-            _ => return None,
+            _ => {}
         }
     }
     result.push_str(" />");
@@ -208,14 +189,8 @@ fn restore_source_tag(tag: &str) -> Option<String> {
 }
 
 fn restore_img(tag: &str) -> Option<String> {
-    let body = strip_tag_name(tag, "img")?.trim();
-    let body = body.strip_suffix('/').unwrap_or(body).trim();
-
-    let attrs = parse_attributes_strict(body)?;
-    let src = attrs
-        .iter()
-        .find(|(name, _)| *name == "src")
-        .map(|(_, value)| value.as_str())?;
+    let attrs = parse_attributes(strip_tag_name(tag, "img")?);
+    let src = find_attribute(&attrs, "src")?;
     if !is_safe_src(src) {
         return None;
     }
@@ -238,114 +213,55 @@ fn restore_img(tag: &str) -> Option<String> {
 /// The rest of `tag` after its name, when the name is exactly `name`, so
 /// that `<img-foo>` or `<abbr>` is not read as `<img>` or `<a>`.
 fn strip_tag_name<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
-    tag.strip_prefix(name)
-        .filter(|rest| rest.is_empty() || rest.starts_with(|c: char| c.is_whitespace() || c == '/'))
+    tag.strip_prefix(name).filter(|rest| {
+        rest.is_empty() || rest.starts_with(|c: char| c.is_ascii_whitespace() || c == '/')
+    })
 }
 
 fn split_tag_name(tag: &str) -> Option<(&str, &str)> {
-    let trimmed = tag.trim();
+    let trimmed = tag.trim_ascii();
     if trimmed.is_empty() {
         return None;
     }
 
-    match trimmed.split_once(char::is_whitespace) {
-        Some((name, attrs)) => Some((name, attrs.trim())),
+    match trimmed.split_once(|c: char| c.is_ascii_whitespace()) {
+        Some((name, attrs)) => Some((name, attrs.trim_ascii())),
         None => Some((trimmed, "")),
     }
 }
 
-fn parse_attributes_strict(input: &str) -> Option<Vec<(String, String)>> {
-    let input = input.trim();
-    if input.is_empty() {
-        return Some(Vec::new());
-    }
-
-    let mut attrs = Vec::new();
-    let mut rest = input;
-
-    while !rest.is_empty() {
-        let (name, after_name) = match rest.split_once('=') {
-            Some((name, after)) => (name.trim(), after.trim()),
-            None => return None,
-        };
-        let after_quote = after_name.strip_prefix('"')?;
-        let (quoted, remainder) = after_quote.split_once('"')?;
-        rest = remainder.trim();
-        if quoted.contains('<') || quoted.contains('>') {
-            return None;
-        }
-        attrs.push((name.to_string(), quoted.to_string()));
-    }
-
-    Some(attrs)
+/// The attributes in `input`, which follows a tag name. Names are
+/// lower-cased, and values can be written between double quotes.
+fn parse_attributes(input: &str) -> Vec<(String, String)> {
+    attributes(input)
+        .map(|(name, value)| {
+            let value = value
+                .replace('"', "&quot;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;");
+            (name.to_ascii_lowercase(), value)
+        })
+        .collect()
 }
 
-struct ParsedTagAttributes {
-    attrs: Vec<(String, String)>,
-    flags: Vec<String>,
+/// The value of attribute `name`; browsers use the first one of a name too.
+fn find_attribute<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    attrs
+        .iter()
+        .find(|(attr_name, _)| attr_name == name)
+        .map(|(_, value)| value.as_str())
 }
 
-fn parse_attributes_and_flags(input: &str) -> Option<ParsedTagAttributes> {
-    let input = input.trim();
-    if input.is_empty() {
-        return Some(ParsedTagAttributes {
-            attrs: Vec::new(),
-            flags: Vec::new(),
-        });
-    }
-
-    let mut attrs = Vec::new();
-    let mut flags = Vec::new();
-    let mut rest = input;
-    // Flags are consumed only before the first `=`, so its position never
-    // changes; searching for it on every flag made long tags quadratic.
-    let first_eq = input.find('=');
-
-    while !rest.is_empty() {
-        let offset = input.len() - rest.len();
-        let eq_pos = first_eq.and_then(|eq| eq.checked_sub(offset));
-        let space_pos = rest.find(char::is_whitespace);
-
-        match (eq_pos, space_pos) {
-            (Some(eq), Some(space)) if space < eq => {
-                let flag = rest[..space].trim();
-                if flag.is_empty() {
-                    return None;
-                }
-                flags.push(flag.to_string());
-                rest = rest[space..].trim();
-            }
-            (None, Some(space)) => {
-                let flag = rest[..space].trim();
-                if flag.is_empty() {
-                    return None;
-                }
-                flags.push(flag.to_string());
-                rest = rest[space..].trim();
-            }
-            (None, None) => {
-                flags.push(rest.trim().to_string());
-                rest = "";
-            }
-            _ => {
-                let parsed = parse_attributes_strict(rest)?;
-                attrs.extend(parsed);
-                rest = "";
-            }
-        }
-    }
-
-    Some(ParsedTagAttributes { attrs, flags })
-}
-
+/// Whether `href` is relative or has a harmless scheme. Browsers decode
+/// character references first, so `javascript&#58;` is a scheme too.
 fn is_safe_href(href: &str) -> bool {
-    href.starts_with("https://")
-        || href.starts_with("http://")
-        || href.starts_with("mailto:")
-        || href.starts_with('/')
-        || href.starts_with("./")
-        || href.starts_with("../")
-        || href.starts_with('#')
+    let href = htmlize::unescape_attribute(href);
+    let before_path = href.split(['/', '?', '#']).next().unwrap_or_default();
+    before_path.split_once(':').is_none_or(|(scheme, _)| {
+        ["https", "http", "mailto"]
+            .iter()
+            .any(|safe| safe.eq_ignore_ascii_case(scheme))
+    })
 }
 
 fn is_safe_src(src: &str) -> bool {
