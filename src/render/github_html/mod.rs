@@ -14,6 +14,7 @@ use crate::{
         markdown::first_link,
         markdown_pipeline::{gfm_options, keep_image_shortcodes_as_text},
         raw_html::is_html_source_block,
+        source_file::extension,
     },
 };
 
@@ -36,7 +37,7 @@ use self::{
     mermaid::replace_mermaid_code_blocks,
     postprocess::write_html_source_block,
     raw_html::write_raw_html,
-    styles::{directory_url, theme_styles},
+    styles::{SOURCE_FILE_CLASS, directory_url, theme_styles},
 };
 
 create_formatter!(GithubHtmlFormatter, {
@@ -128,9 +129,35 @@ pub fn build_github_page(
     let mut body_html = String::new();
     GithubHtmlFormatter::format_document(root, &options, &mut body_html)
         .context("formatting markdown to html failed")?;
-    let styles = theme_styles(theme);
+    Ok(GithubPage {
+        html: page_html(&body_html, base_dir, theme),
+        first_link,
+    })
+}
 
-    let html = format!(
+/// A page that shows a file as written, colored by its extension.
+pub fn build_source_page(
+    path: &Path,
+    content: &str,
+    base_dir: &Path,
+    theme: Theme,
+) -> Result<GithubPage> {
+    let mut body_html = format!(r#"<div class="{SOURCE_FILE_CLASS}">"#);
+    write_code_block(
+        &mut body_html,
+        &extension(path).unwrap_or_default(),
+        content,
+    )
+    .context("formatting source to html failed")?;
+    body_html.push_str("</div>");
+    Ok(GithubPage {
+        html: page_html(&body_html, base_dir, theme),
+        first_link: None,
+    })
+}
+
+fn page_html(body_html: &str, base_dir: &Path, theme: Theme) -> String {
+    format!(
         r#"<!DOCTYPE html>
 <html lang="en" data-color-mode="{color_mode}" data-dark-theme="dark" data-light-theme="light">
 <head>
@@ -149,7 +176,6 @@ pub fn build_github_page(
 </html>"#,
         color_mode = theme.as_str(),
         base_href = directory_url(base_dir),
-        styles = styles,
-    );
-    Ok(GithubPage { html, first_link })
+        styles = theme_styles(theme),
+    )
 }

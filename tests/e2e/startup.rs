@@ -1,10 +1,10 @@
 use assert_cmd::Command;
 use predicates::str::contains;
-use tempfile::NamedTempFile;
+use tempfile::Builder;
 
 #[test]
 fn cli_starts_with_a_real_file_path() {
-    let file = match NamedTempFile::new() {
+    let file = match Builder::new().suffix(".md").tempfile() {
         Ok(file) => file,
         Err(error) => panic!("temp file should be created: {error}"),
     };

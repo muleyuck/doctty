@@ -1,10 +1,10 @@
 use assert_cmd::Command;
 use predicates::str::contains;
-use tempfile::NamedTempFile;
+use tempfile::Builder;
 
 #[test]
 fn prints_rendered_document_when_stdout_is_not_a_tty() {
-    let file = match NamedTempFile::new() {
+    let file = match Builder::new().suffix(".md").tempfile() {
         Ok(file) => file,
         Err(error) => panic!("temp file should be created: {error}"),
     };
@@ -31,7 +31,7 @@ fn prints_rendered_document_when_stdout_is_not_a_tty() {
 
 #[test]
 fn prints_disabled_mermaid_placeholder_when_flag_is_set() {
-    let file = match NamedTempFile::new() {
+    let file = match Builder::new().suffix(".md").tempfile() {
         Ok(file) => file,
         Err(error) => panic!("temp file should be created: {error}"),
     };
@@ -68,4 +68,34 @@ fn prints_emoji_for_shortcodes_and_keeps_unknown_ones() {
         .success()
         .stdout(contains("Ship it 🚀 👍 at 10:30 :not-an-emoji:"))
         .stdout(contains("before :smile: after"));
+}
+
+#[test]
+fn prints_a_file_that_is_not_markdown_unchanged() -> Result<(), Box<dyn std::error::Error>> {
+    let source = "[tools]\na = 1\n# comment\n\n\n\"b\" = \":smile:\"\n<!-- c -->";
+    for suffix in [".toml", ".txt", ".html", ".gitignore"] {
+        let file = Builder::new().suffix(suffix).tempfile()?;
+        std::fs::write(file.path(), source)?;
+        Command::cargo_bin("doctty")?
+            .arg(file.path())
+            .assert()
+            .success()
+            .stdout(source);
+    }
+    Ok(())
+}
+
+#[test]
+fn the_target_of_a_symlink_decides_how_it_is_printed() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let target = dir.path().join("notes.txt");
+    let link = dir.path().join("notes.md");
+    std::fs::write(&target, "a\n# b\n")?;
+    std::os::unix::fs::symlink(&target, &link)?;
+    Command::cargo_bin("doctty")?
+        .arg(&link)
+        .assert()
+        .success()
+        .stdout("a\n# b\n");
+    Ok(())
 }

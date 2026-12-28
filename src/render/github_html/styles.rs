@@ -27,9 +27,20 @@ fn build_theme_styles(theme_css: &str, theme_overrides: &str) -> String {
         "\n",
         html_source_css().as_str(),
         "\n",
+        source_file_css().as_str(),
+        "\n",
         theme_overrides,
     ]
     .concat()
+}
+
+pub(super) const SOURCE_FILE_CLASS: &str = "doctty-source-file";
+
+// The viewer cannot scroll sideways, so long lines of a file wrap.
+fn source_file_css() -> String {
+    format!(
+        ".markdown-body .{SOURCE_FILE_CLASS} pre code {{\n  white-space: pre-wrap;\n  overflow-wrap: anywhere;\n}}"
+    )
 }
 
 fn html_source_css() -> String {

@@ -1,10 +1,10 @@
 use assert_cmd::Command;
 use predicates::str::contains;
-use tempfile::NamedTempFile;
+use tempfile::Builder;
 
 #[test]
 fn headless_render_covers_core_mvp_blocks() {
-    let file = match NamedTempFile::new() {
+    let file = match Builder::new().suffix(".md").tempfile() {
         Ok(file) => file,
         Err(error) => panic!("temp file should be created: {error}"),
     };
@@ -141,7 +141,7 @@ fn file_path_on_a_terminal_takes_the_interactive_branch() -> Result<(), Box<dyn 
     use assert_cmd::assert::OutputAssertExt;
     use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 
-    let file = NamedTempFile::new()?;
+    let file = Builder::new().suffix(".md").tempfile()?;
     std::fs::write(file.path(), "# Interactive\n")?;
 
     let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY)?;
@@ -181,7 +181,7 @@ fn file_path_on_a_terminal_takes_the_interactive_branch() -> Result<(), Box<dyn 
 
 #[test]
 fn headless_render_keeps_math_expressions_visible() {
-    let file = match NamedTempFile::new() {
+    let file = match Builder::new().suffix(".md").tempfile() {
         Ok(file) => file,
         Err(error) => panic!("temp file should be created: {error}"),
     };
