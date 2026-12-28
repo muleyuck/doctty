@@ -22,6 +22,7 @@ mod renderer_viewer {
         ffi::OsStr,
         fs,
         io::{self, BufRead, BufReader, IsTerminal, Write},
+        os::fd::AsFd,
         path::{Path, PathBuf},
         process::{Child, Command, Stdio},
         sync::{
@@ -38,13 +39,22 @@ mod renderer_viewer {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use crossterm::{
         cursor,
-        event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
+        event::{
+            self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
+            MouseEventKind,
+        },
         execute,
-        terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
+        terminal::{
+            self, Clear, ClearType, DisableLineWrap, EnableLineWrap, EnterAlternateScreen,
+            LeaveAlternateScreen,
+        },
     };
     use doctty::{
         cli::Theme,
-        core::config::MermaidMode,
+        core::{
+            config::MermaidMode,
+            link::{LinkTarget, link_target},
+        },
         io::browser,
         render::{
             github_html::{GithubPage, build_github_page, build_source_page, mona_sans_woff2},
@@ -59,6 +69,8 @@ mod renderer_viewer {
     // Keep each visible scroll step small (4 arrow keys x 16px = 64px).
     // Larger batches reduce Kitty placements but look jumpy on fast trackpad input.
     const MAX_INPUT_BATCH: usize = 4;
+    // CSS px of one arrow key or wheel event.
+    const SCROLL_STEP: f64 = 16.0;
     // Experimental bounded tile store: four uploaded 2-viewport snapshots
     // and at most one additional in-flight image.
     const MAX_TILE_CACHE: usize = 4;
@@ -198,7 +210,7 @@ mod renderer_viewer {
         }
         let after_g = key.kind == KeyEventKind::Press && std::mem::take(pending_g);
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
-        let step = 16.0;
+        let step = SCROLL_STEP;
         let page = f64::from(viewport_height) * 0.85;
         let half_page = f64::from(viewport_height) * 0.5;
         let next = match key.code {
@@ -233,6 +245,17 @@ mod renderer_viewer {
             }
             _ => return InputAction::Continue,
         };
+        scroll_to(next, position, direction, document_height, viewport_height);
+        InputAction::Continue
+    }
+
+    fn scroll_to(
+        next: f64,
+        position: &mut f64,
+        direction: &mut ScrollDirection,
+        document_height: f64,
+        viewport_height: u32,
+    ) {
         let max_pos = (document_height - f64::from(viewport_height)).max(0.0);
         let next_position = next.clamp(0.0, max_pos);
         if next_position > *position {
@@ -241,7 +264,47 @@ mod renderer_viewer {
             *direction = ScrollDirection::Backward;
         }
         *position = next_position;
-        InputAction::Continue
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum MouseAction {
+        Scroll(f64),
+        /// A click on this cell (column, row).
+        Click(u16, u16),
+    }
+
+    // A click is a press and a release on the same cell. Ghostty and kitty
+    // send one wheel event per line, as many as the arrow keys they send
+    // while the mouse is not captured.
+    fn mouse_action(event: MouseEvent, pressed: &mut Option<(u16, u16)>) -> Option<MouseAction> {
+        let cell = (event.column, event.row);
+        match event.kind {
+            MouseEventKind::ScrollDown => Some(MouseAction::Scroll(SCROLL_STEP)),
+            MouseEventKind::ScrollUp => Some(MouseAction::Scroll(-SCROLL_STEP)),
+            MouseEventKind::Down(button) => {
+                *pressed = (button == MouseButton::Left).then_some(cell);
+                None
+            }
+            MouseEventKind::Up(MouseButton::Left) => (pressed.take() == Some(cell))
+                .then_some(MouseAction::Click(event.column, event.row)),
+            _ => None,
+        }
+    }
+
+    // The page position (CSS px) under the middle of a cell, or `None` on the
+    // status row below the page.
+    fn page_point(
+        (column, row): (u16, u16),
+        (columns, rows): (u16, u16),
+        (width, height): (u32, u32),
+        position: f64,
+    ) -> Option<(f64, f64)> {
+        (column < columns && row < rows).then(|| {
+            (
+                (f64::from(column) + 0.5) * f64::from(width) / f64::from(columns),
+                position + (f64::from(row) + 0.5) * f64::from(height) / f64::from(rows),
+            )
+        })
     }
 
     #[derive(Debug, Eq, PartialEq)]
@@ -251,10 +314,10 @@ mod renderer_viewer {
         Resized,
     }
 
-    // Keys typed while a reload was running were aimed at the old page. Each
-    // queued `r` would otherwise start another full reload, so drop them all
-    // and act only on a quit or a resize.
-    fn input_after_reload(events: impl IntoIterator<Item = Event>) -> QueuedInput {
+    // Input made while a reload or a resize was running was aimed at the old
+    // page: a click would follow another link, and each queued `r` would start
+    // another full reload. Drop it all and act only on a quit or a resize.
+    fn stale_input(events: impl IntoIterator<Item = Event>) -> QueuedInput {
         let mut outcome = QueuedInput::Dropped;
         for event in events {
             match event {
@@ -364,12 +427,12 @@ mod renderer_viewer {
         }
     }
 
-    // `events` holds what the input watcher already read during the reload.
-    fn drain_input_after_reload(mut events: Vec<Event>) -> Result<QueuedInput> {
+    // `events` holds what the input watcher already read.
+    fn drain_stale_input(mut events: Vec<Event>) -> Result<QueuedInput> {
         while event::poll(Duration::ZERO)? {
             events.push(event::read()?);
         }
-        Ok(input_after_reload(events))
+        Ok(stale_input(events))
     }
 
     // A cache miss temporarily freezes the visible image until prefetch completes.
@@ -515,6 +578,53 @@ mod renderer_viewer {
             }
             Ok(Self)
         }
+    }
+
+    // Reports clicks and the wheel, but not movement, which crossterm's own
+    // capture turns on as well and which would flood the event queue.
+    const CAPTURE_MOUSE: &str = "\x1b[?1000h\x1b[?1006h";
+    const RELEASE_MOUSE: &str = "\x1b[?1006l\x1b[?1000l";
+    static MOUSE_CAPTURED: AtomicBool = AtomicBool::new(false);
+
+    // Must end before the shell is back: a captured mouse types into it.
+    struct MouseCapture;
+
+    impl MouseCapture {
+        fn start() -> Result<Self> {
+            MOUSE_CAPTURED.store(true, Ordering::Release);
+            let capture = Self;
+            let mut stdout = io::stdout().lock();
+            stdout.write_all(CAPTURE_MOUSE.as_bytes())?;
+            stdout.flush()?;
+            Ok(capture)
+        }
+    }
+
+    impl Drop for MouseCapture {
+        fn drop(&mut self) {
+            let mut stdout = io::stdout().lock();
+            let _ = stdout.write_all(RELEASE_MOUSE.as_bytes());
+            let _ = stdout.flush();
+            MOUSE_CAPTURED.store(false, Ordering::Release);
+        }
+    }
+
+    // For a signal, which skips `Drop`. Another thread may hold stdout in the
+    // middle of an image, so this goes around its lock, ends that sequence
+    // first, and does not wait for a terminal that stopped reading.
+    fn release_mouse_on_termination() {
+        if !MOUSE_CAPTURED.load(Ordering::Acquire) {
+            return;
+        }
+        let (done, finished) = mpsc::channel();
+        thread::spawn(move || {
+            if let Ok(terminal) = io::stdout().as_fd().try_clone_to_owned() {
+                let _ =
+                    fs::File::from(terminal).write_all(format!("\x1b\\{RELEASE_MOUSE}").as_bytes());
+            }
+            let _ = done.send(());
+        });
+        let _ = finished.recv_timeout(Duration::from_millis(200));
     }
 
     impl Drop for TerminalSession {
@@ -961,6 +1071,8 @@ mod renderer_viewer {
             requested_at: f64,
         },
         Select,
+        // A `link` request for the helper.
+        Link(Value),
     }
 
     enum WorkerEvent {
@@ -972,6 +1084,11 @@ mod renderer_viewer {
             write_ms: f64,
         },
         Selection(String),
+        Link {
+            href: Option<String>,
+            // Where a `#fragment` leads, in CSS px from the top of the page.
+            target: Option<f64>,
+        },
         Error(String),
     }
 
@@ -1090,6 +1207,13 @@ mod renderer_viewer {
                         }
                         Err(error) => WorkerEvent::Error(error.to_string()),
                     },
+                    WorkerCommand::Link(request) => match swift.request(&request) {
+                        Ok(reply) => WorkerEvent::Link {
+                            href: reply["href"].as_str().map(str::to_owned),
+                            target: reply["target"].as_f64(),
+                        },
+                        Err(error) => WorkerEvent::Error(error.to_string()),
+                    },
                 };
                 if outgoing.send(reply).is_err() {
                     break;
@@ -1201,16 +1325,24 @@ mod renderer_viewer {
 
     fn show_status(columns: u16, rows: u16, status: &str) -> Result<()> {
         let mut out = io::stdout().lock();
-        execute!(out, cursor::MoveTo(0, rows), Clear(ClearType::CurrentLine))?;
+        execute!(
+            out,
+            cursor::MoveTo(0, rows),
+            Clear(ClearType::CurrentLine),
+            DisableLineWrap
+        )?;
         write!(
             out,
             "{}",
             status
                 .chars()
+                // A link comes from the document and can hold escape codes.
+                .filter(|character| !character.is_control())
                 .take(usize::from(columns))
                 .collect::<String>()
         )?;
-        out.flush()?;
+        // Wide characters can pass the last column; wrapping would scroll the page.
+        execute!(out, EnableLineWrap)?;
         Ok(())
     }
 
@@ -1348,11 +1480,11 @@ mod renderer_viewer {
 
     fn remove_leases_on_termination() -> Result<()> {
         use signal_hook::{
-            consts::{SIGHUP, SIGTERM},
+            consts::{SIGHUP, SIGINT, SIGTERM},
             iterator::Signals,
             low_level::emulate_default_handler,
         };
-        let mut signals = Signals::new([SIGHUP, SIGTERM])?;
+        let mut signals = Signals::new([SIGHUP, SIGINT, SIGTERM])?;
         thread::spawn(move || {
             if let Some(signal) = signals.forever().next() {
                 if let Ok(paths) = LEASED_PATHS.lock() {
@@ -1360,6 +1492,7 @@ mod renderer_viewer {
                         let _ = fs::remove_dir_all(path);
                     }
                 }
+                release_mouse_on_termination();
                 // Keep the previous immediate exit for these signals.
                 let _ = emulate_default_handler(signal);
             }
@@ -1673,24 +1806,20 @@ mod renderer_viewer {
     // Open links only on explicit 'o' presses. This intentionally reuses the
     // production viewer's browser dispatch; it never calls WebKit or changes
     // the image/tile cache during scrolling.
-    fn open_document_link(first_link: Option<&str>, columns: u16, rows: u16) -> Result<()> {
-        let message = match first_link {
-            Some(url) => match browser::open_url(url) {
+    // Opens a web link. A path is only shown: the system's opener would run
+    // some files, and the document may not be trusted.
+    fn open_link(href: &str) -> String {
+        match link_target(href) {
+            LinkTarget::Web(url) => match browser::open_url(url) {
                 Ok(()) => format!("opened {url}"),
                 Err(error) => format!("open failed: {error}"),
             },
-            None => "no link in document".to_string(),
-        };
-        let clean: String = message
-            .chars()
-            .filter(|character| !character.is_control())
-            .take(usize::from(columns))
-            .collect();
-        let mut out = io::stdout().lock();
-        execute!(out, cursor::MoveTo(0, rows), Clear(ClearType::CurrentLine))?;
-        write!(out, "{clean}")?;
-        out.flush()?;
-        Ok(())
+            LinkTarget::Fragment(name) => format!("no section named #{name}"),
+            // Rendering empties the address of an unsafe Markdown link.
+            LinkTarget::File("") => "not opened, link without a usable address".to_string(),
+            LinkTarget::File(path) => format!("link to a file: {path}"),
+            LinkTarget::Blocked(url) => format!("not opened, unsupported link: {url}"),
+        }
     }
 
     fn snapshot_dimensions(response: &Value) -> Result<(u32, u32)> {
@@ -2435,6 +2564,7 @@ mod renderer_viewer {
         let mut position = initial_position;
         let mut direction = ScrollDirection::Forward;
         let mut pending_g = false;
+        let mut pressed: Option<(u16, u16)> = None;
         let mut pending: Option<u32> = None;
         let mut skipped_uploads = 0usize;
         let mut tile_timings = TileTimingStats::default();
@@ -2524,6 +2654,22 @@ mod renderer_viewer {
                                 let mut out = io::stdout().lock();
                                 write!(out, "\x1b]52;c;{}\x07", STANDARD.encode(text))?;
                                 out.flush()?;
+                            }
+                        }
+                        Ok(WorkerEvent::Link { href, target }) => {
+                            if let Some(y) = target {
+                                scroll_to(
+                                    y,
+                                    &mut position,
+                                    &mut direction,
+                                    document_height,
+                                    viewport_height,
+                                );
+                                last_movement_at = Instant::now();
+                                motion.record(last_movement_at, position);
+                                latest_position.store(position.to_bits(), Ordering::Relaxed);
+                            } else if let Some(href) = href {
+                                show_status(columns, rows, &open_link(&href))?;
                             }
                         }
                         Ok(WorkerEvent::Error(error)) => bail!("WebKit tile: {error}"),
@@ -2755,7 +2901,8 @@ mod renderer_viewer {
                     if index > 0 && !event::poll(Duration::ZERO)? {
                         break;
                     }
-                    let key = match event::read()? {
+                    let previous_position = position;
+                    let action = match event::read()? {
                         Event::Resize(new_cols, new_rows) => {
                             if viewport_changed(
                                 columns,
@@ -2773,22 +2920,74 @@ mod renderer_viewer {
                             }
                             continue;
                         }
-                        Event::Key(key) => key,
+                        Event::Key(key) => apply_key(
+                            key,
+                            &mut position,
+                            &mut direction,
+                            &mut pending_g,
+                            document_height,
+                            viewport_height,
+                        ),
+                        Event::Mouse(mouse) => {
+                            match mouse_action(mouse, &mut pressed) {
+                                Some(MouseAction::Scroll(delta)) => scroll_to(
+                                    position + delta,
+                                    &mut position,
+                                    &mut direction,
+                                    document_height,
+                                    viewport_height,
+                                ),
+                                Some(MouseAction::Click(column, row)) => {
+                                    // The click is on what the screen shows, which
+                                    // can be behind `position`.
+                                    let shown = last_displayed
+                                        .map(|(_, shown)| shown)
+                                        .or(last_preview_position)
+                                        .map(f64::from_bits);
+                                    // Fixed and sticky parts of a page are where
+                                    // they were when the tile was captured.
+                                    let captured_at = last_displayed.and_then(|(id, _)| {
+                                        cached
+                                            .iter()
+                                            .find(|tile| tile.image_id == id)
+                                            .map(|tile| tile.source_y)
+                                    });
+                                    if let Some(shown) = shown
+                                        && let Some((x, y)) = page_point(
+                                            (column, row),
+                                            (columns, rows),
+                                            (viewport_width, viewport_height),
+                                            shown,
+                                        )
+                                    {
+                                        requests.send(WorkerCommand::Link(json!({
+                                            "type": "link", "x": x, "y": y,
+                                            "scrollY": captured_at.unwrap_or(shown),
+                                        })))?;
+                                    }
+                                }
+                                None => {}
+                            }
+                            InputAction::Continue
+                        }
                         _ => continue,
                     };
-                    let previous_position = position;
-                    match apply_key(
-                        key,
-                        &mut position,
-                        &mut direction,
-                        &mut pending_g,
-                        document_height,
-                        viewport_height,
-                    ) {
+                    match action {
                         InputAction::Quit => break 'viewer,
                         InputAction::Select => requests.send(WorkerCommand::Select)?,
                         InputAction::OpenLink => {
-                            open_document_link(first_link, columns, rows)?;
+                            match first_link {
+                                // The helper knows where a section is.
+                                Some(href)
+                                    if matches!(link_target(href), LinkTarget::Fragment(_)) =>
+                                {
+                                    requests.send(WorkerCommand::Link(
+                                        json!({"type": "link", "href": href}),
+                                    ))?;
+                                }
+                                Some(href) => show_status(columns, rows, &open_link(href))?,
+                                None => show_status(columns, rows, "no link in document")?,
+                            }
                         }
                         InputAction::Reload => {
                             exit = ViewerExit::Reload(reading_fraction(
@@ -2883,12 +3082,12 @@ mod renderer_viewer {
         let work = tempfile::tempdir()?;
         let output = work.path().join("viewport.rgbz");
         let _session = TerminalSession::enter()?;
+        let _mouse = MouseCapture::start()?;
         let mut progress = 0.0;
 
         let mut swift: Option<SwiftProcess> = None;
         let mut last_geometry: Option<(u32, u32, u32)> = None;
         let mut resize_count = 0_usize;
-        let mut reloaded = false;
         let mut input_watcher: Option<InputWatcher> = None;
         let result = (|| -> Result<()> {
             loop {
@@ -2966,7 +3165,7 @@ mod renderer_viewer {
                 } else {
                     None
                 };
-                if std::mem::take(&mut reloaded) {
+                if resize_count > 0 {
                     let watched = match input_watcher.take() {
                         Some(watcher) => watcher.finish()?,
                         None => WatchedInput {
@@ -2977,7 +3176,7 @@ mod renderer_viewer {
                     if watched.quit {
                         return Ok(());
                     }
-                    match drain_input_after_reload(watched.events)? {
+                    match drain_stale_input(watched.events)? {
                         QueuedInput::Quit => return Ok(()),
                         QueuedInput::Resized => {
                             resize_count += 1;
@@ -3011,7 +3210,6 @@ mod renderer_viewer {
                     ViewerExit::Reload(next_progress) => {
                         progress = next_progress;
                         resize_count += 1;
-                        reloaded = true;
                         // Rebuild the HTML from the updated Markdown before
                         // switching helpers. Keep the last valid render if the
                         // document is temporarily unreadable or incomplete.
@@ -3200,6 +3398,8 @@ mod renderer_viewer {
                             out.flush()?;
                         }
                     }
+                    // Only the tiled viewer captures the mouse.
+                    Ok(WorkerEvent::Link { .. }) => {}
                     Ok(WorkerEvent::Error(error)) => bail!("WebKit prefetch: {error}"),
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => bail!("WebKit worker disconnected"),
@@ -3337,7 +3537,10 @@ mod renderer_viewer {
                     InputAction::Quit => break 'viewer,
                     InputAction::Select => requests.send(WorkerCommand::Select)?,
                     InputAction::OpenLink => {
-                        open_document_link(first_link.as_deref(), cols, rows)?;
+                        let status = first_link
+                            .as_deref()
+                            .map_or_else(|| "no link in document".to_string(), open_link);
+                        show_status(cols, rows, &status)?;
                     }
                     InputAction::Reload => {
                         let mut out = io::stdout().lock();
@@ -3453,9 +3656,9 @@ mod renderer_viewer {
         #[test]
         fn input_queued_during_a_reload_is_dropped_unless_it_quits_or_resizes() {
             let reloads = vec![Event::Key(key(KeyCode::Char('r'))); 9];
-            assert_eq!(input_after_reload(reloads), QueuedInput::Dropped);
+            assert_eq!(stale_input(reloads), QueuedInput::Dropped);
             assert_eq!(
-                input_after_reload([
+                stale_input([
                     Event::Key(key(KeyCode::Char('r'))),
                     Event::Key(key(KeyCode::Char('j'))),
                 ]),
@@ -3463,7 +3666,7 @@ mod renderer_viewer {
             );
             for quit in [KeyCode::Char('q'), KeyCode::Esc] {
                 assert_eq!(
-                    input_after_reload([
+                    stale_input([
                         Event::Key(key(KeyCode::Char('r'))),
                         Event::Key(key(quit)),
                         Event::Key(key(KeyCode::Char('r'))),
@@ -3472,14 +3675,14 @@ mod renderer_viewer {
                 );
             }
             assert_eq!(
-                input_after_reload([Event::Resize(100, 40), Event::Key(key(KeyCode::Char('r'))),]),
+                stale_input([Event::Resize(100, 40), Event::Key(key(KeyCode::Char('r'))),]),
                 QueuedInput::Resized
             );
             assert_eq!(
-                input_after_reload([Event::Resize(100, 40), Event::Key(key(KeyCode::Esc))]),
+                stale_input([Event::Resize(100, 40), Event::Key(key(KeyCode::Esc))]),
                 QueuedInput::Quit
             );
-            assert_eq!(input_after_reload([]), QueuedInput::Dropped);
+            assert_eq!(stale_input([]), QueuedInput::Dropped);
         }
 
         #[test]
@@ -4314,6 +4517,91 @@ mod renderer_viewer {
                 InputAction::Continue
             );
             assert_eq!(position, 0.0);
+        }
+
+        fn mouse(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
+            MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            }
+        }
+
+        #[test]
+        fn a_click_is_a_left_press_and_release_on_one_cell() {
+            use MouseButton::{Left, Right};
+            use MouseEventKind::{Down, Up};
+            let mut pressed = None;
+            for (events, expected) in [
+                (
+                    vec![mouse(Down(Left), 3, 4), mouse(Up(Left), 3, 4)],
+                    Some(MouseAction::Click(3, 4)),
+                ),
+                (vec![mouse(Down(Left), 3, 4), mouse(Up(Left), 9, 4)], None),
+                (vec![mouse(Down(Right), 3, 4), mouse(Up(Left), 3, 4)], None),
+                (vec![mouse(Up(Left), 3, 4)], None),
+            ] {
+                let mut last = None;
+                for event in &events {
+                    last = mouse_action(*event, &mut pressed);
+                }
+                assert_eq!(last, expected, "{events:?}");
+            }
+        }
+
+        #[test]
+        fn a_wheel_event_scrolls_as_far_as_an_arrow_key() {
+            let mut arrow = 100.0;
+            let mut wheel = 100.0;
+            let mut direction = ScrollDirection::Forward;
+            for (code, kind) in [
+                (KeyCode::Down, MouseEventKind::ScrollDown),
+                (KeyCode::Up, MouseEventKind::ScrollUp),
+            ] {
+                apply_key(
+                    key(code),
+                    &mut arrow,
+                    &mut direction,
+                    &mut false,
+                    2000.0,
+                    1000,
+                );
+                let Some(MouseAction::Scroll(delta)) = mouse_action(mouse(kind, 0, 0), &mut None)
+                else {
+                    panic!("{kind:?} does not scroll");
+                };
+                scroll_to(wheel + delta, &mut wheel, &mut direction, 2000.0, 1000);
+                assert_eq!(wheel, arrow);
+            }
+            scroll_to(1e9, &mut wheel, &mut direction, 2000.0, 1000);
+            assert_eq!(wheel, 1000.0);
+        }
+
+        #[test]
+        fn a_cell_maps_to_the_page_position_under_its_middle() {
+            let point = |cell| page_point(cell, (100, 50), (800, 1000), 300.0);
+            assert_eq!(point((0, 0)), Some((4.0, 310.0)));
+            assert_eq!(point((99, 49)), Some((796.0, 1290.0)));
+            // The status row and anything outside the page.
+            assert_eq!(point((0, 50)), None);
+            assert_eq!(point((100, 0)), None);
+        }
+
+        // `browser` tests cover web links; these must never reach the opener.
+        #[test]
+        fn a_link_that_is_not_a_web_link_is_only_shown() {
+            for (href, shown) in [
+                ("./run.command", "link to a file: ./run.command"),
+                ("#gone", "no section named #gone"),
+                ("", "not opened, link without a usable address"),
+                (
+                    "file:///Applications/A.app",
+                    "not opened, unsupported link: file:///Applications/A.app",
+                ),
+            ] {
+                assert_eq!(open_link(href), shown);
+            }
         }
 
         #[test]

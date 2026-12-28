@@ -97,7 +97,7 @@ are rendered as Markdown. Other text files, such as `mise.toml` or
 `.gitignore`, are shown as source code; piped output is the file unchanged.
 In the rich view, `.html` and `.htm` files open as web pages.
 
-### Keyboard shortcuts
+### Keyboard and mouse
 
 | Key                              | Action               |
 | -------------------------------- | -------------------- |
@@ -109,11 +109,17 @@ In the rich view, `.html` and `.htm` files open as web pages.
 | `gg`                             | Jump to top          |
 | `G`                              | Jump to bottom       |
 | `r`                              | Reload file          |
-| `o`                              | Open link in browser |
+| `o`                              | Open first link      |
+| Click                            | Follow link          |
+| Wheel                            | Scroll               |
 | `q`                              | Quit                 |
 
 tmux and Herdr use `Ctrl-b` as their default prefix, so it never reaches
 doctty there; use `PageUp` or `Ctrl-u` instead.
+
+A web or mail link opens in its default application, and a `#section` link
+scrolls to that section. A link to a file only shows its path. To select text
+with the mouse, hold `Shift` while dragging.
 
 ## Requirements
 

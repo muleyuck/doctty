@@ -5,7 +5,10 @@ fn chooses_open_on_macos() {
     let command = browser_command_for("macos", "https://example.com");
     assert_eq!(
         command,
-        Some(("open".to_string(), vec!["https://example.com".to_string()]))
+        Some((
+            "open".to_string(),
+            vec!["-u".to_string(), "https://example.com".to_string()]
+        ))
     );
 }
 

@@ -484,6 +484,60 @@ final class ViewportRunner: NSObject, WKNavigationDelegate {
                     self.emit(["kind": "selection", "text": result as? String ?? ""])
                 }
             }
+        case "link":
+            guard loaded else {
+                emit(["kind": "error", "message": "document is not loaded"])
+                return
+            }
+            // The link at a page position while the page is scrolled to
+            // `scrollY`, or the given one, and where a #fragment leads.
+            let script = """
+            let link = href;
+            if (link === null) {
+              window.scrollTo({ top: scrollY, behavior: "instant" });
+              const hit = document.elementFromPoint(x, y - window.scrollY);
+              link = hit?.closest("a[href]")?.getAttribute("href") ?? null;
+            }
+            const result = { href: link, target: null };
+            if (!link?.trim().startsWith("#")) return result;
+            let name = link.trim().slice(1);
+            try { name = decodeURIComponent(name); } catch {}
+            let element = ["user-content-" + name, name, "user-content-" + name.toLowerCase()]
+              .map((id) => document.getElementById(id))
+              .find(Boolean);
+            if (!element) {
+              if (name === "" || name.toLowerCase() === "top") result.target = 0;
+              return result;
+            }
+            // Content of a closed <details> has no position; its <details> does.
+            for (let closed; (closed = element.parentElement?.closest("details:not([open])"));) {
+              element = closed;
+            }
+            result.target = element.getBoundingClientRect().top + window.scrollY;
+            return result;
+            """
+            let arguments: [String: Any] = [
+                "x": request["x"] as? NSNumber ?? 0,
+                "y": request["y"] as? NSNumber ?? 0,
+                "scrollY": request["scrollY"] as? NSNumber ?? 0,
+                "href": request["href"] as? String ?? NSNull(),
+            ]
+            // A world of its own, so the page's scripts cannot change the answer.
+            webView.callAsyncJavaScript(
+                script, arguments: arguments, in: nil, in: .defaultClient
+            ) { result in
+                switch result {
+                case .success(let value):
+                    let found = value as? [String: Any] ?? [:]
+                    self.emit([
+                        "kind": "link",
+                        "href": found["href"] as? String ?? NSNull(),
+                        "target": found["target"] as? NSNumber ?? NSNull(),
+                    ])
+                case .failure(let error):
+                    self.emit(["kind": "error", "message": error.localizedDescription])
+                }
+            }
         case "quit":
             exit(0)
         default:
