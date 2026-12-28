@@ -2,12 +2,15 @@ use std::fmt;
 
 use comrak::html::escape;
 
-use crate::render::raw_html::{html_comment_len, restore_raw_html_tag};
+use crate::render::raw_html::{
+    NotATag, QuoteEnds, html_comment_len, html_tag_len, restore_raw_html_tag,
+};
 
 /// Writes the raw HTML of one `HtmlBlock` or `HtmlInline` node: tags doctty
 /// supports become sanitized markup, comments are hidden, and everything
 /// else shows as text.
 pub(super) fn write_raw_html(output: &mut dyn fmt::Write, literal: &str) -> fmt::Result {
+    let quote_ends = QuoteEnds::of(literal);
     let mut rest = literal;
     while let Some(start) = rest.find('<') {
         write_text(output, &rest[..start])?;
@@ -16,21 +19,20 @@ pub(super) fn write_raw_html(output: &mut dyn fmt::Write, literal: &str) -> fmt:
             rest = &rest[len..];
             continue;
         }
-        // A tag runs from its `<` to the first `>`, as the plain-text view reads it.
-        let end = rest.find('>');
-        if let Some(end) = end
-            && let Some((_, html)) = restore_raw_html_tag(&rest[..=end])
-        {
-            output.write_str(&html)?;
-            rest = &rest[end + 1..];
-            continue;
-        }
-        // Text such as `a < 2 <!-- note -->` is not a tag: show it up to the
-        // comment, which the next round hides.
-        let span = end.map_or(rest.len(), |end| end + 1);
-        let shown = rest[1..span].find("<!--").map_or(span, |at| at + 1);
-        escape(output, &rest[..shown])?;
-        rest = &rest[shown..];
+        let len = match html_tag_len(rest, quote_ends.skip(literal.len() - rest.len())) {
+            Ok(len) => {
+                match restore_raw_html_tag(&rest[..len]) {
+                    Some((_, html)) => output.write_str(&html)?,
+                    None => escape(output, &rest[..len])?,
+                }
+                len
+            }
+            Err(NotATag { len }) => {
+                write_text(output, &rest[..len])?;
+                len
+            }
+        };
+        rest = &rest[len..];
     }
     write_text(output, rest)
 }
@@ -108,6 +110,7 @@ mod tests {
     #[test]
     fn a_tag_without_an_end_stays_text() {
         assert_eq!(raw_html("<b>x <i"), "<b>x &lt;i");
-        assert_eq!(raw_html("a <b <i>"), "a &lt;b &lt;i&gt;");
+        assert_eq!(raw_html("a <b <i>"), "a &lt;b <i>");
+        assert_eq!(raw_html("a <b &amp; <i>"), "a &lt;b &amp; <i>");
     }
 }

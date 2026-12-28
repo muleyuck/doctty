@@ -2,7 +2,7 @@
 //! HTML blocks.
 
 use super::{
-    scan::{NotATag, QuoteEnds, html_comment_len, html_tag_len},
+    scan::{NotATag, QuoteEnds, attributes, html_comment_len, html_tag_len},
     tag::{RawHtmlTag, TextStyle, classify_raw_html_tag},
 };
 use crate::core::document::{BlockKind, InlineSegment, InlineStyle};
@@ -65,12 +65,21 @@ trait PlainTextOut {
     fn href(&mut self) -> &mut Option<String>;
     fn open_styles(&mut self) -> &mut OpenStyles;
     fn image(&mut self, _source: &str, _alt: &str) {}
+    /// Written like a Markdown thematic break.
+    fn push_rule(&mut self) {
+        self.push_str("---");
+    }
 }
 
 fn apply_tag(out: &mut impl PlainTextOut, kind: RawHtmlTag, source: &str) {
     match kind {
         RawHtmlTag::LineBreak => line_break(out, BreakKind::LineBreak),
         RawHtmlTag::Block => line_break(out, BreakKind::Block),
+        RawHtmlTag::Rule => {
+            line_break(out, BreakKind::Block);
+            out.push_rule();
+            line_break(out, BreakKind::Block);
+        }
         RawHtmlTag::Image => {
             let alt = html_attr(source, "alt").unwrap_or_default();
             out.image(source, &alt);
@@ -231,7 +240,7 @@ struct BlockOut {
     /// Never holds an empty segment, so the last one ends the text.
     segments: Vec<InlineSegment>,
     images: Vec<Option<BlockKind>>,
-    /// Whether the block has text of its own, outside its tags.
+    /// Whether the block has a rule, or text of its own outside its tags.
     has_text: bool,
     href: Option<String>,
     styles: OpenStyles,
@@ -331,6 +340,11 @@ impl PlainTextOut for BlockOut {
         &mut self.styles
     }
 
+    fn push_rule(&mut self) {
+        self.push_str("---");
+        self.has_text = true;
+    }
+
     fn image(&mut self, source: &str, alt: &str) {
         self.images
             .push(html_attr(source, "src").map(|src| BlockKind::Image {
@@ -395,50 +409,12 @@ pub(crate) fn html_to_text(html: &str) -> Option<HtmlBlockText> {
     has_markup.then(|| out.finish())
 }
 
-/// Reads attribute `name` from the source of one start tag, following the
-/// HTML attribute syntax: case-insensitive names, and values that are
-/// double-quoted, single-quoted or unquoted.
-///
-/// This runs only on tags that `classify_raw_html_tag` accepted, so the
-/// rich view's stricter reader has already checked the same attributes. It
-/// stays separate because plain text needs values with their character
-/// references decoded, while the rich view checks and writes them as
-/// written. Plain text also reads `title`, which the rich view drops.
+/// The value of attribute `name` in the source of one start tag, with its
+/// character references decoded. The rich view writes values as they are.
 fn html_attr(tag: &str, name: &str) -> Option<String> {
     let tag = tag.strip_prefix('<')?;
-    let mut rest = tag.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '-');
-    loop {
-        rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '/');
-        if rest.is_empty() || rest.starts_with('>') {
-            return None;
-        }
-        let name_len = rest
-            .find(|c: char| c.is_ascii_whitespace() || matches!(c, '=' | '>' | '/'))
-            .unwrap_or(rest.len())
-            .max(1);
-        let attr_name = &rest[..name_len];
-        rest = rest[name_len..].trim_ascii_start();
-        let mut value = "";
-        if let Some(after_equals) = rest.strip_prefix('=') {
-            rest = after_equals.trim_ascii_start();
-            let value_len = match rest.chars().next() {
-                Some(quote @ ('"' | '\'')) => {
-                    let end = rest[1..].find(quote).map_or(rest.len(), |end| end + 1);
-                    value = &rest[1..end];
-                    (end + 1).min(rest.len())
-                }
-                _ => {
-                    let end = rest
-                        .find(|c: char| c.is_ascii_whitespace() || c == '>')
-                        .unwrap_or(rest.len());
-                    value = &rest[..end];
-                    end
-                }
-            };
-            rest = &rest[value_len..];
-        }
-        if attr_name.eq_ignore_ascii_case(name) {
-            return Some(htmlize::unescape_attribute(value).into_owned());
-        }
-    }
+    let rest = tag.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '-');
+    attributes(rest)
+        .find(|(attr_name, _)| attr_name.eq_ignore_ascii_case(name))
+        .map(|(_, value)| htmlize::unescape_attribute(value).into_owned())
 }
