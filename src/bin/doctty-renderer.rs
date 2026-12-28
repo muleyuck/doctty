@@ -46,7 +46,10 @@ mod renderer_viewer {
         cli::Theme,
         core::config::MermaidMode,
         io::browser,
-        render::github_html::{GithubPage, build_github_page, mona_sans_woff2},
+        render::{
+            github_html::{GithubPage, build_github_page, build_source_page, mona_sans_woff2},
+            source_file::is_markdown_file,
+        },
     };
     use serde_json::{Value, json};
 
@@ -1635,11 +1638,14 @@ mod renderer_viewer {
             };
             return Ok((page, None));
         }
-        let source = fs::read_to_string(path).context("failed to read Markdown source")?;
+        let source = fs::read_to_string(path).context("failed to read the document")?;
         let mermaid_mode =
             webkit_mermaid_mode(std::env::var_os("DOCTTY_WEBKIT_MERMAID").as_deref())?;
-        let GithubPage { html, first_link } =
-            build_github_page(&source, root, theme, mermaid_mode)?;
+        let GithubPage { html, first_link } = if is_markdown_file(path) {
+            build_github_page(&source, root, theme, mermaid_mode)?
+        } else {
+            build_source_page(path, &source, root, theme)?
+        };
 
         let page = match doctty::io::webkit_snapshot::compiled_renderer_read_root(&html, root, path)
         {
@@ -4308,6 +4314,30 @@ mod renderer_viewer {
                 InputAction::Continue
             );
             assert_eq!(position, 0.0);
+        }
+
+        #[test]
+        fn a_file_that_is_not_markdown_is_shown_as_code() -> Result<()> {
+            let dir = tempfile::tempdir()?;
+            let toml = dir.path().join("mise.toml");
+            fs::write(&toml, "[tools]\n# See [docs](https://example.com)\n")?;
+            let (page, first_link) = html_input(&toml, Theme::Light)?;
+            assert!(page.html.contains(r#"<code class="language-toml"#));
+            assert!(!page.html.contains("<h1"));
+            assert_eq!(first_link, None);
+
+            // Neither a fence inside nor a diagram extension changes that.
+            for name in ["notes.txt", "flow.mermaid", "a.math"] {
+                let file = dir.path().join(name);
+                fs::write(&file, "```\ngraph TD\n````\n# <b>x</b>\n")?;
+                let (page, _) = html_input(&file, Theme::Light)?;
+                assert_eq!(page.html.matches("<pre").count(), 1, "{name}");
+                assert!(
+                    page.html.contains("```\ngraph TD\n````\n# &lt;b&gt;x"),
+                    "{name}"
+                );
+            }
+            Ok(())
         }
 
         #[test]

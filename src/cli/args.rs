@@ -9,7 +9,7 @@ use clap::{Parser, ValueEnum};
     arg_required_else_help = true
 )]
 pub struct DocttyArgs {
-    /// Markdown file to open.
+    /// Markdown file to open. Other text files are shown as source.
     pub path: Option<PathBuf>,
 
     /// Reload the document when the file changes.

@@ -91,6 +91,12 @@ doctty --version                           # print the current version
 doctty ./README.md | head -n 50            # plain-text output (pipe/CI)
 ```
 
+The file extension decides how a file is shown. `.md`, `.markdown` and
+`.mdx` files, and names without a dot, such as `README`,
+are rendered as Markdown. Other text files, such as `mise.toml` or
+`.gitignore`, are shown as source code; piped output is the file unchanged.
+In the rich view, `.html` and `.htm` files open as web pages.
+
 ### Keyboard shortcuts
 
 | Key                              | Action               |

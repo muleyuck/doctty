@@ -12,7 +12,7 @@ use crate::{
     cli::DocttyArgs,
     core::config::AppConfig,
     io::fs::FileSystemDocumentSource,
-    render::{markdown::parse_document, text::render_plain_text},
+    render::{markdown::parse_document, source_file::is_markdown_file, text::render_plain_text},
     support::tracing::init_tracing,
 };
 
@@ -44,6 +44,15 @@ pub fn run(args: DocttyArgs) -> Result<()> {
             config.watch,
             config.mermaid_mode,
         );
+    }
+
+    // The rich view opens the resolved path, so a symlink's target decides there.
+    let resolved = config.path.canonicalize();
+    if !is_markdown_file(resolved.as_deref().unwrap_or(&config.path)) {
+        let mut stdout = io::stdout().lock();
+        stdout.write_all(content.as_bytes())?;
+        stdout.flush()?;
+        return Ok(());
     }
 
     let document = {
