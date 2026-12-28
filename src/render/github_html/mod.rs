@@ -13,7 +13,7 @@ use crate::{
     render::{
         markdown::first_link,
         markdown_pipeline::{gfm_options, keep_image_shortcodes_as_text},
-        raw_html::is_html_source_block,
+        raw_html::{ID_PREFIX, is_html_source_block},
         source_file::extension,
     },
 };
@@ -117,6 +117,7 @@ pub fn build_github_page(
     options.render.r#unsafe = false;
     options.render.tasklist_classes = true;
     options.render.github_pre_lang = true;
+    options.extension.header_id_prefix = Some(ID_PREFIX.to_string());
 
     let arena = Arena::new();
     let root = parse_document(&arena, source, &options);

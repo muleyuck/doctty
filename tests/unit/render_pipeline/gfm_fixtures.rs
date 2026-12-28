@@ -69,7 +69,7 @@ fn html_wrapper_fixture_preserves_raw_html_markers_in_github_html() {
     let body = extract_article_body(&html);
 
     assert!(body.contains(r#"<div align="center">"#));
-    assert!(body.contains("<h1>Fixture Header</h1>"));
+    assert!(body.contains(r#"<h1 id="user-content-fixture-header">Fixture Header<a"#));
     assert!(body.contains("Paragraph with inline HTML<br/>kept as text."));
     assert!(body.contains("</div>"));
 }
