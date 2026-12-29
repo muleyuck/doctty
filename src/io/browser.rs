@@ -5,7 +5,8 @@ use anyhow::{Result, bail};
 #[must_use]
 pub fn browser_command_for(os: &str, url: &str) -> Option<(String, Vec<String>)> {
     match os {
-        "macos" => Some(("open".to_string(), vec![url.to_string()])),
+        // Without `-u`, a URL that is also the path of a file opens that file.
+        "macos" => Some(("open".to_string(), vec!["-u".to_string(), url.to_string()])),
         "linux" => Some(("xdg-open".to_string(), vec![url.to_string()])),
         _ => None,
     }

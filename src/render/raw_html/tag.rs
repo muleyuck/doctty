@@ -2,6 +2,10 @@
 //! restores each one as.
 
 use super::scan::attributes;
+use crate::core::link::{LinkTarget, link_target};
+
+/// Keeps the IDs of a document apart from those of the page around it.
+pub(crate) const ID_PREFIX: &str = "user-content-";
 
 /// What a supported raw HTML tag does. This is the one list of supported
 /// tags: the rich view restores exactly these, and plain-text output matches
@@ -125,7 +129,7 @@ fn restore_block_tag(tag: &str) -> Option<String> {
     }
 
     let attrs = parse_attributes(attrs);
-    let mut output = format!("<{name}");
+    let mut output = format!("<{name}{}", id_attribute(&attrs));
 
     if let Some(value) = find_attribute(&attrs, "align") {
         if !matches!(value, "left" | "center" | "right") {
@@ -151,9 +155,10 @@ fn restore_block_tag_close(tag: &str) -> Option<String> {
 /// and shows only its text.
 fn restore_anchor(tag: &str) -> Option<String> {
     let attrs = parse_attributes(strip_tag_name(tag, "a")?);
+    let id = id_attribute(&attrs);
     match find_attribute(&attrs, "href") {
-        None => Some("<a>".to_string()),
-        Some(href) => is_safe_href(href).then(|| format!(r#"<a href="{href}">"#)),
+        None => Some(format!("<a{id}>")),
+        Some(href) => is_safe_href(href).then(|| format!(r#"<a{id} href="{href}">"#)),
     }
 }
 
@@ -256,12 +261,15 @@ fn find_attribute<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a s
 /// character references first, so `javascript&#58;` is a scheme too.
 fn is_safe_href(href: &str) -> bool {
     let href = htmlize::unescape_attribute(href);
-    let before_path = href.split(['/', '?', '#']).next().unwrap_or_default();
-    before_path.split_once(':').is_none_or(|(scheme, _)| {
-        ["https", "http", "mailto"]
-            .iter()
-            .any(|safe| safe.eq_ignore_ascii_case(scheme))
-    })
+    !matches!(link_target(&href), LinkTarget::Blocked(_))
+}
+
+/// The `id` attribute for a tag that a `#fragment` can lead to. The prefix is
+/// the one github.com adds; headings get it too.
+fn id_attribute(attrs: &[(String, String)]) -> String {
+    find_attribute(attrs, "id")
+        .or_else(|| find_attribute(attrs, "name"))
+        .map_or_else(String::new, |id| format!(r#" id="{ID_PREFIX}{id}""#))
 }
 
 fn is_safe_src(src: &str) -> bool {

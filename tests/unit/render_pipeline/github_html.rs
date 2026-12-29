@@ -21,7 +21,7 @@ fn github_html_wraps_markdown_in_dark_github_shell() {
 
     assert!(html.contains("markdown-body"));
     assert!(html.contains("data-color-mode=\"dark\""));
-    assert!(html.contains("<h1>Title</h1>"));
+    assert!(html.contains(r#"<h1 id="user-content-title">Title<a"#));
     assert!(html.contains("<em>italic</em>"));
     assert!(html.contains("<strong>bold</strong>"));
 }
@@ -497,6 +497,20 @@ fn github_html_restores_common_readme_inline_tags() {
 }
 
 #[test]
+fn github_html_gives_fragment_targets_the_prefixed_id() {
+    let html = render(
+        "# Café & `code`\n\n# Same\n\n# Same\n\n<a name=\"old\"></a>\n\n<h2 id='raw \"x'>Raw</h2>\n\n<a id=\"b\" href=\"x.md\">b</a>\n",
+    );
+
+    for id in ["café--code", "same", "same-1", "old", "raw &quot;x", "b"] {
+        assert!(
+            html.contains(&format!(r#" id="user-content-{id}""#)),
+            "{id}"
+        );
+    }
+}
+
+#[test]
 fn github_html_writes_attribute_values_between_double_quotes() {
     let html = render(
         "x <img src=a.png width=100 alt='A \" onerror=\"x'> <a href='LICENSE'>MIT</a>\n\n<a id=\"top\" onclick=\"x\"></a>\n\n<hr>\n",
@@ -521,7 +535,7 @@ fn github_html_writes_attribute_values_between_double_quotes() {
         let html = render(&format!("{source}\n"));
         assert!(html.contains(expected), "{source}");
     }
-    assert!(html.contains("<a></a>"));
+    assert!(html.contains(r#"<a id="user-content-top"></a>"#));
     assert!(html.contains("<hr/>"));
 }
 

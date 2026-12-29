@@ -9,6 +9,6 @@ mod text;
 
 pub(crate) use self::{
     scan::{NotATag, QuoteEnds, html_comment_len, html_tag_len},
-    tag::restore_raw_html_tag,
+    tag::{ID_PREFIX, restore_raw_html_tag},
     text::{InlineHtmlState, collect_inline_html, html_to_text, is_html_source_block},
 };
