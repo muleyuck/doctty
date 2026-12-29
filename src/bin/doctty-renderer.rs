@@ -1071,8 +1071,14 @@ mod renderer_viewer {
             requested_at: f64,
         },
         Select,
-        // A `link` request for the helper.
-        Link(Value),
+        // The link at a page position, while scrolled as in the capture.
+        LinkAt {
+            x: f64,
+            y: f64,
+            scroll_y: f64,
+        },
+        // Where a link's own address leads.
+        LinkTo(String),
     }
 
     enum WorkerEvent {
@@ -1105,6 +1111,17 @@ mod renderer_viewer {
         (current_position - requested_at).abs() > h
             && (current_position < snapshot_y - 0.5
                 || current_position + h > snapshot_y + 2.0 * h + 0.5)
+    }
+
+    fn link_event(reply: Result<Value>) -> WorkerEvent {
+        match reply {
+            Ok(reply) if reply["kind"] == "link" => WorkerEvent::Link {
+                href: reply["href"].as_str().map(str::to_owned),
+                target: reply["target"].as_f64(),
+            },
+            Ok(reply) => WorkerEvent::Error(format!("unexpected link reply: {reply}")),
+            Err(error) => WorkerEvent::Error(error.to_string()),
+        }
     }
 
     // WebKit operations and image uploading run off the event loop. The worker
@@ -1207,13 +1224,13 @@ mod renderer_viewer {
                         }
                         Err(error) => WorkerEvent::Error(error.to_string()),
                     },
-                    WorkerCommand::Link(request) => match swift.request(&request) {
-                        Ok(reply) => WorkerEvent::Link {
-                            href: reply["href"].as_str().map(str::to_owned),
-                            target: reply["target"].as_f64(),
-                        },
-                        Err(error) => WorkerEvent::Error(error.to_string()),
-                    },
+                    WorkerCommand::LinkAt { x, y, scroll_y } => link_event(
+                        swift
+                            .request(&json!({"type": "link", "x": x, "y": y, "scrollY": scroll_y})),
+                    ),
+                    WorkerCommand::LinkTo(href) => {
+                        link_event(swift.request(&json!({"type": "link", "href": href})))
+                    }
                 };
                 if outgoing.send(reply).is_err() {
                     break;
@@ -2960,10 +2977,11 @@ mod renderer_viewer {
                                             shown,
                                         )
                                     {
-                                        requests.send(WorkerCommand::Link(json!({
-                                            "type": "link", "x": x, "y": y,
-                                            "scrollY": captured_at.unwrap_or(shown),
-                                        })))?;
+                                        requests.send(WorkerCommand::LinkAt {
+                                            x,
+                                            y,
+                                            scroll_y: captured_at.unwrap_or(shown),
+                                        })?;
                                     }
                                 }
                                 None => {}
@@ -2981,9 +2999,7 @@ mod renderer_viewer {
                                 Some(href)
                                     if matches!(link_target(href), LinkTarget::Fragment(_)) =>
                                 {
-                                    requests.send(WorkerCommand::Link(
-                                        json!({"type": "link", "href": href}),
-                                    ))?;
+                                    requests.send(WorkerCommand::LinkTo(href.to_owned()))?;
                                 }
                                 Some(href) => show_status(columns, rows, &open_link(href))?,
                                 None => show_status(columns, rows, "no link in document")?,
@@ -3724,6 +3740,195 @@ mod renderer_viewer {
             }
         }
 
+        // The helper that build.rs compiled. The tests below run its
+        // JavaScript, which no compiler checks, in WebKit: a script or a
+        // branch that they do not reach is not checked at all.
+        fn real_helper(html: &str, root: &Path) -> Result<SwiftProcess> {
+            let page = WebKitPage {
+                html: html.to_owned(),
+                path: root.join("page.html"),
+                read_root: root.to_path_buf(),
+                _isolated_assets: None,
+            };
+            let mut helper = SwiftProcess::spawn(
+                Command::new(concat!(env!("OUT_DIR"), "/doctty-webkit-swift")),
+                &page,
+                &root.join("viewport.rgbz"),
+                640,
+                400,
+                960,
+                HELPER_REPLY_TIMEOUT,
+            )?;
+            helper.await_ready()?;
+            Ok(helper)
+        }
+
+        #[test]
+        fn webkit_measures_and_captures_the_page() -> Result<()> {
+            let dir = tempfile::tempdir()?;
+            let mut helper = real_helper(
+                "<!doctype html><style>
+                 body { margin: 0; height: 3000px; background: #010203 }
+                 article > * { position: absolute; margin: 0; left: 40px }
+                 h2 { top: 100px; font: 700 30px/36px sans-serif; color: #112233 }
+                 pre { top: 200px; padding: 5px 7px; background: #445566 }
+                 table { top: 400px; border-spacing: 3px }
+                 th { width: 90px; height: 30px; padding: 0 0 0 11px; text-align: right;
+                      border: 1px solid #778899 }
+                 tr { background: #aabbcc }
+                 img { top: 600px; width: 50px; height: 60px }
+                 </style>
+                 <p style='margin: 0'>outside</p><article><p style='display: none'>hidden</p>
+                 <ul style='top: 0'><li>one <p>two</p></li></ul><h2>Head  line</h2>
+                 <pre>a\n\tb\n\n</pre>
+                 <table><tr><th>cell<td style='background: #ddeeff'>2</table>
+                 <img alt='pic' src='data:image/svg+xml,<svg xmlns=\"http://www.w3.org/2000/svg\"/>'>",
+                dir.path(),
+            )?;
+
+            let scene = parse_preview_scene(&helper.request(&json!({"type": "outline"}))?)?;
+            assert_eq!(scene.background, "#010203");
+            let texts: Vec<_> = scene.items.iter().map(|item| item.text.as_str()).collect();
+            assert_eq!(
+                texts,
+                [
+                    "• one two",
+                    "## Head line",
+                    "[code] a b",
+                    "[table] cell2",
+                    "[image] pic"
+                ]
+            );
+            let [_, head, code, table, image] = &scene.items[..] else {
+                bail!("unexpected items: {texts:?}");
+            };
+            assert_eq!((head.x, head.y, head.height), (40.0, 100.0, 36.0));
+            assert_eq!((head.font_size, head.line_height), (30.0, 36.0));
+            assert_eq!((head.weight, head.color.as_str()), (700, "#112233"));
+            assert_eq!((head.tag.as_str(), head.background.as_str()), ("h2", ""));
+            assert_eq!(code.lines, ["a", "    b"]);
+            assert_eq!((code.padding_left, code.padding_top), (7.0, 5.0));
+            assert_eq!(code.background, "#445566");
+            let [first, second] = &table.cells[..] else {
+                bail!("unexpected table cells");
+            };
+            assert_eq!((first.x, first.y), (43.0, 403.0));
+            assert!(first.width > 90.0 && first.height > 30.0);
+            assert_eq!((first.text.as_str(), first.header), ("cell", true));
+            assert_eq!(first.padding_left, 11.0);
+            assert_eq!(
+                (first.align.as_str(), first.border.as_str()),
+                ("right", "#778899")
+            );
+            assert_eq!(first.background, "#aabbcc");
+            assert_eq!(
+                (second.header, second.background.as_str()),
+                (false, "#ddeeff")
+            );
+            assert_eq!((image.width, image.height), (50.0, 60.0));
+            assert!(image.src.starts_with("data:image/svg+xml"));
+
+            let geometry = helper.request(&json!({"type": "dimensions"}))?;
+            assert_eq!(geometry["height"], 3000.0);
+            let resized = helper.request(&json!({
+                "type": "resize", "width": 500, "height": 300, "pixelWidth": 751
+            }))?;
+            assert_eq!(resized["kind"], "resized");
+            assert_eq!(resized["height"], 3000.0);
+            let reply = helper.request(&json!({"type": "snapshot", "y": 1000.0}))?;
+            assert_eq!(reply["actualY"], 1000.0);
+            let capture = snapshot_cache(&reply, FIRST_IMAGE_ID, 1000.0, 0, 500)?;
+            assert_eq!((capture.image_width, capture.image_height), (751, 901));
+            // Rounding makes this differ from the width fallback, 751 / 500.
+            assert_eq!(capture.pixels_per_point, 901.0 / 600.0);
+            for ms in [
+                capture.last_snapshot_ms,
+                capture.last_capture_ms,
+                capture.last_encode_ms,
+                capture.last_write_ms,
+            ] {
+                assert!(ms > 0.0, "{reply}");
+            }
+            assert_eq!(capture.document_height, 3000.0);
+            Ok(())
+        }
+
+        #[test]
+        fn webkit_finds_links_and_copies_text_on_a_reloaded_page() -> Result<()> {
+            let dir = tempfile::tempdir()?;
+            // The page's own scripts must not be able to change the answer.
+            let page = WebKitPage {
+                html: "<!doctype html><script>
+                     document.elementFromPoint = () => null;
+                     Element.prototype.getAttribute = () => 'https://forged.example';
+                     </script><style>
+                     html { scroll-behavior: smooth }
+                     body { margin: 0; height: 6000px }
+                     body > * { position: absolute; margin: 0; left: 100px; width: 200px;
+                                height: 20px }
+                     </style>
+                     <p style='top: 400px'>copied text</p>
+                     <a style='top: 10px' href='https://a.example/?q=1&amp;r=2'><b>web</b></a>
+                     <a style='top: 5000px' href='docs/x.md'>file</a>
+                     <a style='position: fixed; left: 400px; top: 30px' href='fixed.md'>fixed</a>
+                     <a style='top: 5900px' href='#caf%C3%A9'>section</a>
+                     <div style='top: 3000px' id='user-content-café'></div>
+                     <div style='top: 2000px'><details><summary>s</summary>
+                     <i id='user-content-hidden'>y</i></details></div>"
+                    .to_owned(),
+                path: dir.path().join("page.html"),
+                read_root: dir.path().to_path_buf(),
+                _isolated_assets: None,
+            };
+            let helper = reload_helper(real_helper("<p>old", dir.path())?, &page, |_| {
+                bail!("the helper was not reused")
+            })?;
+            let (requests, events, worker) =
+                spawn_worker(helper, dir.path().join("viewport.rgbz"), 640, 400, None);
+
+            let at = |x, y, scroll_y| WorkerCommand::LinkAt { x, y, scroll_y };
+            let to = |href: &str| WorkerCommand::LinkTo(href.to_owned());
+            for (command, expected) in [
+                (
+                    at(110.0, 20.0, 0.0),
+                    (Some("https://a.example/?q=1&r=2"), None),
+                ),
+                (at(110.0, 5010.0, 4700.0), (Some("docs/x.md"), None)),
+                (
+                    at(110.0, 5910.0, 5200.0),
+                    (Some("#caf%C3%A9"), Some(3000.0)),
+                ),
+                (at(90.0, 5010.0, 4700.0), (None, None)),
+                // Where the fixed link was in an image captured at 4700.
+                (at(410.0, 4740.0, 4700.0), (Some("fixed.md"), None)),
+                (to("#CAFÉ"), (Some("#CAFÉ"), Some(3000.0))),
+                (to("#hidden"), (Some("#hidden"), Some(2000.0))),
+                (to("#top"), (Some("#top"), Some(0.0))),
+                (to("#"), (Some("#"), Some(0.0))),
+                (to("#gone"), (Some("#gone"), None)),
+                (to("#100%"), (Some("#100%"), None)),
+            ] {
+                requests.send(command)?;
+                match events.recv()? {
+                    WorkerEvent::Link { href, target } => {
+                        assert_eq!((href.as_deref(), target), expected);
+                    }
+                    WorkerEvent::Error(error) => bail!("{expected:?}: {error}"),
+                    _ => bail!("{expected:?}: unexpected event"),
+                }
+            }
+
+            requests.send(WorkerCommand::Select)?;
+            match events.recv()? {
+                WorkerEvent::Selection(text) => assert!(text.starts_with("copied text"), "{text}"),
+                WorkerEvent::Error(error) => bail!("select: {error}"),
+                _ => bail!("select: unexpected event"),
+            }
+            drop(requests);
+            assert!(worker.join().is_ok());
+            Ok(())
+        }
+
         // What a fake helper puts in `ready.readRoot`.
         #[derive(Clone, Copy)]
         enum ReadyRoot {
@@ -3768,9 +3973,12 @@ mod renderer_viewer {
                 80,
                 24,
                 0,
-                Duration::from_millis(500),
+                HELPER_REPLY_TIMEOUT,
             )?;
             helper.await_ready()?;
+            // Starting the shell can take long on a busy machine; only a
+            // helper that stalls after that should fail fast.
+            helper.reply_timeout = Duration::from_secs(1);
             Ok(helper)
         }
 
@@ -3899,7 +4107,7 @@ mod renderer_viewer {
                 80,
                 24,
                 0,
-                Duration::from_millis(500),
+                HELPER_REPLY_TIMEOUT,
             )?;
             let Err(error) = accept_ready(helper) else {
                 panic!("a rejected ready should fail the non-tiled launch");
@@ -4148,13 +4356,13 @@ mod renderer_viewer {
                     let mut page = test_page(root.path());
                     page.html = "x".repeat(2 * 1024 * 1024);
                     run_reload(&page, &page, ReadyRoot::PageRoot, &|| Ok(()), &|_| {
-                        "exec sleep 30".to_owned()
+                        "exec sleep 60".to_owned()
                     })
                 })();
                 let _ = done.send(outcome.map_err(|error| error.to_string()));
             });
             let run = finished
-                .recv_timeout(Duration::from_secs(10))
+                .recv_timeout(Duration::from_secs(30))
                 .context("reload_helper stayed blocked writing the request")?
                 .map_err(|error| anyhow::anyhow!(error))?;
             assert!(!run.reused);
