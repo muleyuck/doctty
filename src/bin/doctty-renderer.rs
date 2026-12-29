@@ -751,8 +751,7 @@ mod renderer_viewer {
         staged: bool,
     }
 
-    // Normal replies take well under a second (a few seconds when the helper
-    // starts through the Swift interpreter). While waiting, terminal input is
+    // Normal replies take well under a second. While waiting, terminal input is
     // not read and raw mode turns Ctrl-C into a key, so a stalled helper
     // could otherwise only be ended from outside the terminal.
     const HELPER_REPLY_TIMEOUT: Duration = Duration::from_secs(20);
@@ -834,26 +833,20 @@ mod renderer_viewer {
             height: u32,
             pixel_width: u32,
         ) -> Result<Self> {
-            let helper =
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("native/macos/webkit_viewport.swift");
             if page.read_root == Path::new("/") {
                 bail!("refusing unrestricted WebKit filesystem read access");
             }
-            // Compare the interpreter with a compiled executable without
-            // changing the image production or cache algorithm.
-            let command = if let Some(binary) = std::env::var_os("DOCTTY_WEBKIT_HELPER_BIN") {
-                let path = PathBuf::from(binary);
-                if !path.is_file() {
-                    bail!("DOCTTY_WEBKIT_HELPER_BIN is not a file: {}", path.display());
-                }
-                Command::new(path)
-            } else {
-                let mut command = Command::new("swift");
-                command.arg("-swift-version").arg("5").arg(helper);
-                command
-            };
+            // Without the variable, as in `cargo run --bin doctty-renderer`, use
+            // the helper that build.rs compiled.
+            let helper = std::env::var_os("DOCTTY_WEBKIT_HELPER_BIN").map_or_else(
+                || PathBuf::from(concat!(env!("OUT_DIR"), "/doctty-webkit-swift")),
+                PathBuf::from,
+            );
+            if !helper.is_file() {
+                bail!("the WebKit helper is not a file: {}", helper.display());
+            }
             Self::spawn(
-                command,
+                Command::new(helper),
                 page,
                 output,
                 width,
