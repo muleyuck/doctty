@@ -2,7 +2,7 @@ use doctty::{
     cli::Theme,
     core::config::MermaidMode,
     render::{
-        github_html::{MONA_SANS_URL, build_github_html, build_github_page},
+        github_html::{build_github_html, build_github_page},
         markdown::parse_document,
     },
 };
@@ -212,21 +212,6 @@ fn github_html_colors_code_fences_with_github_classes_in_both_themes() {
 }
 
 #[test]
-fn github_html_references_bundled_font_by_reserved_url_without_embedding_it() {
-    let html = build_github_html(
-        "# Title\n",
-        std::path::Path::new("."),
-        Theme::Dark,
-        MermaidMode::Disabled,
-    )
-    .unwrap_or_else(|error| panic!("html should render: {error}"));
-
-    assert!(html.contains("font-family: 'Mona Sans VF'"));
-    assert_eq!(html.matches(MONA_SANS_URL).count(), 2);
-    assert!(!html.contains("data:font/woff2"));
-}
-
-#[test]
 fn github_html_uses_embedded_github_font_stacks() {
     let html = build_github_html(
         "# Title\n\nParagraph with `code`.\n",
@@ -236,17 +221,14 @@ fn github_html_uses_embedded_github_font_stacks() {
     )
     .unwrap_or_else(|error| panic!("html should render: {error}"));
 
-    assert!(html.contains(
-        r#"font-family: 'Mona Sans VF', -apple-system, system-ui, "Segoe UI", "Noto Sans""#
-    ));
+    assert!(
+        html.contains(r#"font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans""#)
+    );
     assert!(html.contains(
         r#"font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono","#
     ));
-    assert_eq!(
-        html.matches(&format!("src: url('{MONA_SANS_URL}') format('woff2');"))
-            .count(),
-        2
-    );
+    // github.com names Mona Sans but does not serve it, so its text uses the system font.
+    assert!(!html.contains("Mona Sans"));
 }
 
 #[test]

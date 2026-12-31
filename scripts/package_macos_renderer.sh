@@ -57,13 +57,6 @@ starry-night (https://github.com/wooorm/starry-night)
 
 DOC
   cat "$ASSETS/starry-night-LICENSE"
-  cat <<'DOC'
-
-----------------------------------------------------------------------
-Mona Sans (https://github.com/github/mona-sans)
-
-DOC
-  cat "$ASSETS/fonts/MonaSans-OFL.txt"
   printf '\n\n'
   cargo about generate --locked --manifest-path "$ROOT/Cargo.toml" -c "$ROOT/about.toml" "$ROOT/about.hbs"
 } > "$BUNDLE/THIRD_PARTY_NOTICES.txt"

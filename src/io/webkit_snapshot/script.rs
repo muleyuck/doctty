@@ -76,7 +76,6 @@ final class SnapshotRunner: NSObject, WKNavigationDelegate {
             document.body.offsetHeight || 0
           );
           const fontsReady = !document.fonts || document.fonts.status === "loaded";
-          const proseFontReady = !document.fonts || document.fonts.check('16px "Mona Sans VF"');
           const firstHeading = document.querySelector("h1, h2, h3, h4, h5, h6");
           const firstStrong = document.querySelector("strong, b");
           const isRemoteAsset = (value) => /^https?:\\/\\//i.test(value || "");
@@ -156,7 +155,6 @@ final class SnapshotRunner: NSObject, WKNavigationDelegate {
           return {
             height,
             fontsReady,
-            proseFontReady,
             imagesReady,
             remoteImagesReady,
             mermaidsReady,

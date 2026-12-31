@@ -151,10 +151,6 @@ Paragraph with **bold**, *italic*, and `inline code`.
             snapshot.diagnostics.fonts_ready,
             "{theme_name} document fonts should be ready"
         );
-        assert!(
-            snapshot.diagnostics.prose_font_ready,
-            "{theme_name} prose font should load"
-        );
         assert_eq!(snapshot.diagnostics.heading_font_weight, "600");
         assert_eq!(snapshot.diagnostics.strong_font_weight, "600");
 
@@ -172,8 +168,8 @@ Paragraph with **bold**, *italic*, and `inline code`.
             assert!(entry.present, "{theme_name} {role} should be present");
             assert_eq!(entry.font_weight, "600", "{theme_name} {role} weight");
             assert!(
-                entry.font_family.contains("Mona Sans VF"),
-                "{theme_name} {role} font family should include Mona Sans VF, got {}",
+                entry.font_family.starts_with("-apple-system"),
+                "{theme_name} {role} font family should start with the system font, got {}",
                 entry.font_family
             );
             assert_px_close(
@@ -192,8 +188,8 @@ Paragraph with **bold**, *italic*, and `inline code`.
         assert!(strong.present, "{theme_name} strong should be present");
         assert_eq!(strong.font_weight, "600", "{theme_name} strong weight");
         assert!(
-            strong.font_family.contains("Mona Sans VF"),
-            "{theme_name} strong font family should include Mona Sans VF, got {}",
+            strong.font_family.starts_with("-apple-system"),
+            "{theme_name} strong font family should start with the system font, got {}",
             strong.font_family
         );
 
@@ -201,8 +197,8 @@ Paragraph with **bold**, *italic*, and `inline code`.
         assert!(emphasis.present, "{theme_name} em should be present");
         assert_eq!(emphasis.font_style, "italic", "{theme_name} em style");
         assert!(
-            emphasis.font_family.contains("Mona Sans VF"),
-            "{theme_name} em font family should include Mona Sans VF, got {}",
+            emphasis.font_family.starts_with("-apple-system"),
+            "{theme_name} em font family should start with the system font, got {}",
             emphasis.font_family
         );
 

@@ -4,12 +4,7 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use base64::{Engine as _, engine::general_purpose::STANDARD};
-use doctty::{
-    cli::Theme,
-    core::config::MermaidMode,
-    render::github_html::{MONA_SANS_URL, build_github_html, mona_sans_woff2},
-};
+use doctty::{cli::Theme, core::config::MermaidMode, render::github_html::build_github_html};
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -25,11 +20,6 @@ fn main() -> Result<()> {
     let base_dir = Path::new(file).parent().unwrap_or(Path::new("."));
     // github.com draws a diagram in a frame, which the comparison cannot read.
     let html = build_github_html(&source, base_dir, theme, MermaidMode::Disabled)?;
-    // Only doctty's own WebKit helper serves the bundled font's URL.
-    let font = format!(
-        "data:font/woff2;base64,{}",
-        STANDARD.encode(mona_sans_woff2())
-    );
-    print!("{}", html.replace(MONA_SANS_URL, &font));
+    print!("{html}");
     Ok(())
 }

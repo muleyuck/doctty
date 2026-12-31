@@ -5,7 +5,6 @@ The Swift helper accepts commands asynchronously and does not process them
 before its navigation delegate has emitted 'ready'. Unlike the Rust adapter,
 it does not queue input until WebKit has finished loading.
 """
-import base64
 import json
 import os
 import select
@@ -68,14 +67,12 @@ def helper_session(
     height: int,
     pixel_width: int,
     files: dict[str, str] | None = None,
-    font: bytes | str | None = None,
 ):
     """Start the helper on `html`; yield (ready, request, image_path, process, send, receive).
 
     `html` may be a function of the read root, for pages that name absolute paths.
-    `files` are written under the read root before launch. `font` is sent base64-encoded
-    in the first message (a `str` is sent as is, for invalid values). `send` writes one request without reading a reply;
-    `receive(timeout)` reads one reply line.
+    `files` are written under the read root before launch. `send` writes one
+    request without reading a reply; `receive(timeout)` reads one reply line.
     """
     with tempfile.TemporaryDirectory(prefix="doctty-swift-compiled-") as directory:
         root = Path(directory)
@@ -141,12 +138,6 @@ def helper_session(
             try:
                 assert process.stdin is not None
                 first = {"html": html(root) if callable(html) else html}
-                if font is not None:
-                    first["font"] = (
-                        font
-                        if isinstance(font, str)
-                        else base64.b64encode(font).decode("ascii")
-                    )
                 process.stdin.write((json.dumps(first) + "\n").encode("utf-8"))
                 process.stdin.flush()
                 ready = receive(timeout=25.0)
@@ -176,42 +167,23 @@ def helper_session(
 
 
 RELOAD_SIZE = (640, 400, 960)
-FONT = Path(__file__).parents[2] / "src/render/assets/fonts/MonaSansVF.woff2"
-FONT_URL = "doctty-file://doctty-assets/fonts/MonaSansVF.woff2"
 
 
 def reload_page(
     heading: str,
     image: str = "img.svg",
     lazy: bool = False,
-    font: bool = True,
     spacer: int = 3000,
     head: str = "",
-    font_src: str | None = None,
 ) -> str:
-    """A page that uses a file in the read root and the bundled font the way production does.
-
-    The font is a data URL, or the URL `font_src` when given."""
-    face = ""
-    if font_src is not None:
-        face = (
-            "@font-face{font-family:'Mona Test';"
-            f"src:url('{font_src}') format('woff2')}}"
-        )
-    elif font:
-        data = base64.b64encode(FONT.read_bytes()).decode("ascii")
-        face = (
-            "@font-face{font-family:'Mona Test';"
-            f"src:url(data:font/woff2;base64,{data}) format('woff2')}}"
-        )
+    """A page that uses a file in the read root the way production does."""
     loading = " loading='lazy'" if lazy else ""
     tag = f"<img src='{image}'{loading} width='200' height='100'>"
     return (
         "<!doctype html><html><head><meta charset='utf-8'><style>"
-        f"{face}"
         "html,body{margin:0;background:#fff}"
-        "h1{font-family:'Mona Test',sans-serif;font-size:48px;padding:20px}"
-        f"p.end{{margin-top:{spacer}px;font-family:'Mona Test',sans-serif;font-size:32px}}"
+        "h1{font-family:sans-serif;font-size:48px;padding:20px}"
+        f"p.end{{margin-top:{spacer}px;font-family:sans-serif;font-size:32px}}"
         f"</style>{head}</head><body><h1>{heading}</h1>"
         f"{'' if lazy else tag}"
         f"<p class='end'>end of {heading}</p>{tag if lazy else ''}</body></html>"
@@ -241,9 +213,9 @@ def capture_pair(request, image: Path, document_height: float) -> dict:
 
 
 def fresh_capture_with_height(
-    binary: Path, html: str, files: dict[str, str], font: bytes | None = None
+    binary: Path, html: str, files: dict[str, str]
 ) -> tuple:
-    with helper_session(binary, html, *RELOAD_SIZE, files=files, font=font) as (
+    with helper_session(binary, html, *RELOAD_SIZE, files=files) as (
         ready,
         request,
         image,
@@ -255,9 +227,9 @@ def fresh_capture_with_height(
 
 
 def fresh_capture(
-    binary: Path, html: str, files: dict[str, str], font: bytes | None = None
+    binary: Path, html: str, files: dict[str, str]
 ) -> dict:
-    with helper_session(binary, html, *RELOAD_SIZE, files=files, font=font) as (
+    with helper_session(binary, html, *RELOAD_SIZE, files=files) as (
         ready,
         request,
         image,
@@ -312,10 +284,8 @@ def test_reload(binary: Path) -> None:
             reply = receive()
             assert reply["kind"] == "reloaded", (command, reply)
         # 4: a reload while another is pending supersedes it.
-        # Small pages: a 500 KB font would still be streaming into the pipe while the
-        # first reload completes, and the second request would no longer be pending.
-        small_b = reload_page("small B", font=False)
-        small_c = reload_page("small C", font=False)
+        small_b = reload_page("small B")
+        small_c = reload_page("small C")
         send({"type": "reload", "html": small_b})
         send({"type": "reload", "html": small_c})
         superseded = receive()
@@ -384,8 +354,8 @@ def test_reload(binary: Path) -> None:
         assert after == fresh_capture(binary, page_b, changed), "reload differs from fresh"
 
     # 7: a stale readiness check stays silent once a newer reload started.
-    small_c = reload_page("small C", font=False)
-    page_lazy = reload_page("page L", image="lazy.svg", lazy=True, font=False)
+    small_c = reload_page("small C")
+    page_lazy = reload_page("page L", image="lazy.svg", lazy=True)
     with helper_session(binary, page_a, *RELOAD_SIZE, files=files) as (
         _ready,
         request,
@@ -417,63 +387,6 @@ def test_reload(binary: Path) -> None:
         ), "reload after a superseded reload differs from fresh"
 
 
-def test_font_serving(binary: Path) -> None:
-    """The reserved URL serves the font from the first message; `ready` reports the outcome."""
-    font = FONT.read_bytes()
-    data_page = reload_page("font A")
-    url_page = reload_page("font A", font_src=FONT_URL)
-    baseline = fresh_capture_with_height(binary, data_page, {})
-
-    with helper_session(binary, url_page, *RELOAD_SIZE, font=font) as (
-        ready,
-        request,
-        image,
-        _process,
-        _send,
-        _receive,
-    ):
-        assert ready["fontBytes"] == len(font), ready
-        assert ready["fontError"] is False, ready
-        assert ready["height"] == baseline[0], (ready["height"], baseline[0])
-        assert capture_pair(request, image, ready["height"]) == baseline[1], (
-            "reserved URL differs from the data URL"
-        )
-
-    # Without the font the fixture must look different, or the case above proves nothing.
-    with helper_session(binary, url_page, *RELOAD_SIZE) as (
-        ready,
-        request,
-        image,
-        _process,
-        _send,
-        _receive,
-    ):
-        assert ready["fontBytes"] == 0, ready
-        assert ready["fontError"] is True, ready
-        assert capture_pair(request, image, ready["height"]) != baseline[1], (
-            "the page does not depend on the served font"
-        )
-
-    corrupt = b"this is valid base64 but not a woff2 font" * 20
-    with helper_session(binary, url_page, *RELOAD_SIZE, font=corrupt) as (ready, *_):
-        assert ready["fontBytes"] == len(corrupt), ready
-        assert ready["fontError"] is True, ready
-
-    with helper_session(binary, url_page, *RELOAD_SIZE, font="%%%") as (ready, *_):
-        assert ready["fontBytes"] == 0, ready
-        assert ready["fontError"] is True, ready
-
-    # The check looks at the reserved URL only, not at faces the page declares itself.
-    own_face = reload_page(
-        "own face",
-        font_src=FONT_URL,
-        head="<style>@font-face{font-family:'Mona Sans VF';"
-        "src:url('missing.woff2') format('woff2')}</style>",
-    )
-    with helper_session(binary, own_face, *RELOAD_SIZE, font=font) as (ready, *_):
-        assert ready["fontError"] is False, ready
-
-
 def pixel_at(data: bytes, snapshot: dict, x: float, y: float) -> tuple[int, int, int]:
     """RGB at a page point of a snapshot taken at y=0."""
     scale = snapshot["imageWidth"] / RELOAD_SIZE[0]
@@ -497,11 +410,6 @@ def test_file_boundary(binary: Path) -> None:
             (
                 "undecodable localhost",
                 lambda root: f"doctty-file://%FFlocalhost{root}/ok.svg",
-                False,
-            ),
-            (
-                "reserved host, other path",
-                lambda root: f"doctty-file://doctty-assets{root}/ok.svg",
                 False,
             ),
             (
@@ -538,136 +446,6 @@ def test_file_boundary(binary: Path) -> None:
                 red, green, blue = pixel_at(data, snapshot, 40, index * 90 + 40)
                 is_red = red > 200 and green < 80 and blue < 80
                 assert is_red == loaded, (name, (red, green, blue))
-
-
-def test_font_url_variants(binary: Path) -> None:
-    """Userinfo and a port refuse the font; a percent-encoded host is decoded and served."""
-    font = FONT.read_bytes()
-
-    def text_page(src: str) -> str:
-        return (
-            "<!doctype html><html><head><meta charset='utf-8'><style>"
-            f"@font-face{{font-family:'Variant Test';src:url('{src}') format('woff2')}}"
-            "html,body{margin:0;background:#fff}"
-            "p{font-family:'Variant Test',serif;font-size:48px;margin:20px}"
-            "</style></head><body><p>Hamburgefonstiv 0123</p>"
-            "<div style='height:3000px'></div></body></html>"
-        )
-
-    def top_pixels(src: str) -> bytes:
-        with helper_session(binary, text_page(src), *RELOAD_SIZE, font=font) as (
-            ready,
-            request,
-            image,
-            _process,
-            _send,
-            _receive,
-        ):
-            request({"type": "snapshot", "y": 0}, "snapshot")
-            return zlib.decompress(image.read_bytes())
-
-    served = top_pixels(FONT_URL)
-    refused = top_pixels("doctty-file://doctty-assets/fonts/missing.woff2")
-    assert served != refused, "the text does not depend on the font"
-    assert top_pixels(FONT_URL.replace("doctty-assets", "doctty-assets:1")) == refused, "port"
-    assert top_pixels(FONT_URL.replace("doctty-assets", "u@doctty-assets")) == refused, "userinfo"
-    assert top_pixels(FONT_URL.replace("doctty-assets", "doctty%2Dassets")) == served, "encoded"
-
-
-def test_reload_keeps_font(binary: Path) -> None:
-    """Reloads carry no font, yet a reserved-URL page still matches a fresh launch."""
-    font = FONT.read_bytes()
-    files = {"img.svg": svg("#e11")}
-    page = reload_page("font R", font_src=FONT_URL)
-    fresh = fresh_capture_with_height(binary, page, files, font=font)
-    with helper_session(binary, page, *RELOAD_SIZE, files=files, font=font) as (
-        _ready,
-        request,
-        image,
-        _process,
-        _send,
-        _receive,
-    ):
-        for _ in range(3):
-            reloaded = request({"type": "reload", "html": page}, "reloaded")
-        assert reloaded["height"] == fresh[0], (reloaded, fresh[0])
-        assert capture_pair(request, image, reloaded["height"]) == fresh[1], (
-            "reload without font differs from a fresh launch"
-        )
-
-
-def test_font_check_guard(binary: Path) -> None:
-    """The font check and its 5 s timer emit exactly one `ready`."""
-    font = FONT.read_bytes()
-
-    # The replaced `load` writes its start time into the page, so the timings below
-    # are measured from the start of the check and not from helper launch.
-    def page(load_body: str) -> str:
-        marker = (
-            "var p=document.createElement('p');"
-            "p.textContent='check-started '+Date.now();document.body.appendChild(p);"
-        )
-        return reload_page(
-            "guard",
-            font_src=FONT_URL,
-            head=f"<script>FontFace.prototype.load=function(){{{marker}{load_body}}}</script>",
-        )
-
-    def seconds_since_check_started(request, received: float) -> float:
-        items = request({"type": "outline"}, "outline")["items"]
-        stamps = [
-            int(item["text"].split()[1])
-            for item in items
-            if item["text"].startswith("check-started ")
-        ]
-        assert len(stamps) == 1, items
-        return received - stamps[0] / 1000
-
-    def assert_quiet_then_answers(request, receive, seconds: float) -> None:
-        try:
-            extra = receive(timeout=seconds)
-        except TimeoutError:
-            extra = None
-        assert extra is None, f"second message after ready: {extra}"
-        request({"type": "dimensions"}, "dimensions")
-
-    # The resolver stays reachable: WebKit rejects the check as soon as it is
-    # garbage collected, which would end it before the timeout.
-    with helper_session(
-        binary,
-        page("return new Promise(resolve => { window.keep = resolve })"),
-        *RELOAD_SIZE,
-        font=font,
-    ) as (ready, request, _image, _process, _send, receive):
-        received = time.time()
-        assert ready["fontError"] is True, ready
-        assert ready["fontBytes"] == len(font), ready
-        # The 5 s timer starts a moment before the page function runs.
-        assert seconds_since_check_started(request, received) >= 4.9
-        assert_quiet_then_answers(request, receive, 3.0)
-
-    late = "return new Promise(resolve => setTimeout(() => resolve(this), 6000))"
-    with helper_session(binary, page(late), *RELOAD_SIZE, font=font) as (
-        ready,
-        request,
-        _image,
-        _process,
-        _send,
-        receive,
-    ):
-        received = time.time()
-        assert ready["fontError"] is True, ready
-        assert seconds_since_check_started(request, received) >= 4.9
-        # The promise resolves about a second after `ready`; wait well past that.
-        assert_quiet_then_answers(request, receive, 5.0)
-
-    with helper_session(
-        binary, page("throw new Error('boom')"), *RELOAD_SIZE, font=font
-    ) as (ready, request, *_):
-        received = time.time()
-        assert ready["fontError"] is True, ready
-        waited = seconds_since_check_started(request, received)
-        assert waited < 2.0, f"a thrown error waited {waited:.2f} s"
 
 
 def test_stripe_geometry(binary: Path, backing: int) -> None:
@@ -778,11 +556,7 @@ def test(binary: Path) -> None:
 
     test_stripe_geometry(binary, backing)
     test_reload(binary)
-    test_font_serving(binary)
     test_file_boundary(binary)
-    test_font_url_variants(binary)
-    test_reload_keeps_font(binary)
-    test_font_check_guard(binary)
     print("reload smoke passed")
 
 
