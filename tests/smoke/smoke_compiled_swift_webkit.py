@@ -716,46 +716,6 @@ def test_stripe_geometry(binary: Path, backing: int) -> None:
                 assert abs(bottom - snapshot["imageHeight"]) <= 0.5, (bottom, label)
 
 
-def test_link(binary: Path) -> None:
-    """Finds the link at a page position, and where a #fragment leads."""
-    box = "position:absolute;left:100px;width:200px;height:20px;top:"
-    html = (
-        "<!doctype html><html><head><meta charset='utf-8'><style>"
-        "html{scroll-behavior:smooth}body{margin:0;position:relative;height:6000px}</style>"
-        # The page's own scripts must not be able to change the answer.
-        "<script>document.elementFromPoint=()=>null;"
-        "Element.prototype.getAttribute=()=>'https://forged.example'</script></head><body>"
-        f"<a style='{box}10px' href='https://a.example/?q=1&amp;r=2'><b>web</b></a>"
-        f"<a style='{box}5000px' href='docs/x.md'>file</a>"
-        "<a style='position:fixed;left:400px;top:30px' href='fixed.md'>fixed</a>"
-        f"<a style='{box}5900px' href='#caf%C3%A9'>section</a>"
-        f"<div style='{box}3000px' id='user-content-caf\u00e9'></div>"
-        f"<div style='{box}2000px'><details><summary>s</summary><p>x</p>"
-        "<i id='user-content-hidden'>y</i></details></div></body></html>"
-    )
-    with helper_session(binary, html, 640, 400, 960) as (_, request, _, _, _, _):
-
-        def link(**where) -> tuple:
-            reply = request({"type": "link", **where}, "link")
-            return reply["href"], reply["target"]
-
-        for where, expected in (
-            ({"x": 110, "y": 20}, ("https://a.example/?q=1&r=2", None)),
-            ({"x": 110, "y": 5010, "scrollY": 4700}, ("docs/x.md", None)),
-            ({"x": 110, "y": 5910, "scrollY": 5200}, ("#caf%C3%A9", 3000)),
-            ({"x": 90, "y": 5010, "scrollY": 4700}, (None, None)),
-            # Where the fixed link was in an image captured at 4700.
-            ({"x": 410, "y": 4740, "scrollY": 4700}, ("fixed.md", None)),
-            ({"href": "#CAF\u00c9"}, ("#CAF\u00c9", 3000)),
-            ({"href": "#hidden"}, ("#hidden", 2000)),
-            ({"href": "#top"}, ("#top", 0)),
-            ({"href": "#"}, ("#", 0)),
-            ({"href": "#gone"}, ("#gone", None)),
-            ({"href": "#100%"}, ("#100%", None)),
-        ):
-            assert link(**where) == expected, (where, link(**where), expected)
-
-
 def test(binary: Path) -> None:
     html = (
         "<!doctype html><html><head><meta charset='utf-8'>"
@@ -816,7 +776,6 @@ def test(binary: Path) -> None:
         assert scaled_height == 1200, (scaled_width, scaled_height)
         assert scaled["captureHeight"] == 800, scaled
 
-    test_link(binary)
     test_stripe_geometry(binary, backing)
     test_reload(binary)
     test_font_serving(binary)

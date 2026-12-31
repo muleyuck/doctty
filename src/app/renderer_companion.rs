@@ -79,7 +79,6 @@ pub(super) fn run(document: &Path, theme: Theme, watch: bool, mermaid: MermaidMo
     #[cfg(target_os = "macos")]
     {
         let exe = std::env::current_exe().context("unable to resolve doctty executable")?;
-        // Fail clearly instead of falling back silently to interpreted Swift.
         let (viewer, swift_helper) = require_companions(&exe)?;
         let mut command = Command::new(&viewer);
         command

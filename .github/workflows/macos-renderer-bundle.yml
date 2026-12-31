@@ -7,7 +7,7 @@ on:
       - 'src/io/webkit_snapshot/**'
       - 'src/render/github_html/**'
       - 'src/viewport/**'
-      - 'native/macos/webkit_viewport.swift'
+      - 'native/macos/**'
       - 'scripts/build_macos_webkit_helper.sh'
       - 'scripts/package_macos_renderer.sh'
       - 'scripts/package_macos_release.sh'
