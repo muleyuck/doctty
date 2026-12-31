@@ -98,7 +98,6 @@ func pageScript(_ call: String) -> String {
 
 final class ViewportRunner: NSObject, WKNavigationDelegate {
     private let pageURL: URL
-    private let scheme: String
     private let outputURL: URL
     private var width: CGFloat
     private var height: CGFloat
@@ -125,7 +124,6 @@ final class ViewportRunner: NSObject, WKNavigationDelegate {
         width: CGFloat, height: CGFloat, pixelWidth: CGFloat
     ) {
         self.pageURL = pageURL
-        self.scheme = scheme
         self.handler = handler
         self.outputURL = outputURL
         self.width = width
