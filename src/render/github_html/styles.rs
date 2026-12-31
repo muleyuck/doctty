@@ -119,6 +119,12 @@ body {
   font-family: 'Mona Sans VF', -apple-system, system-ui, "Segoe UI", "Noto Sans",
     Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
 }
+.markdown-body a {
+  text-decoration: underline;
+}
+.markdown-body hr {
+  height: 1px;
+}
 .markdown-body img {
   max-width: 100%;
 }
