@@ -61,6 +61,47 @@ fn github_html_injects_github_alert_icon_markup() {
 }
 
 #[test]
+fn github_html_uses_the_alert_icons_github_serves() {
+    for (kind, path) in [
+        ("TIP", "M8 1.5c-2.363 0-4 1.69-4 3.75"),
+        ("IMPORTANT", "M0 1.75C0 .784.784 0 1.75 0h12.5"),
+        ("WARNING", "M6.457 1.047c.659-1.234"),
+    ] {
+        let html = build_github_html(
+            &format!("> [!{kind}]\n> Body.\n"),
+            std::path::Path::new("."),
+            Theme::Dark,
+            MermaidMode::Disabled,
+        )
+        .unwrap_or_else(|error| panic!("html should render: {error}"));
+        assert!(html.contains(&format!("d=\"{path}")), "{kind}");
+    }
+}
+
+#[test]
+fn github_html_underlines_links_and_draws_thin_rules() {
+    for theme in [Theme::Light, Theme::Dark] {
+        let html = build_github_html(
+            "[link](https://example.com)\n\n---\n",
+            std::path::Path::new("."),
+            theme,
+            MermaidMode::Disabled,
+        )
+        .unwrap_or_else(|error| panic!("html should render: {error}"));
+        // The vendored stylesheet has rules for the same selectors; the last one wins.
+        for (selector, declaration) in
+            [("a", "text-decoration: underline;"), ("hr", "height: 1px;")]
+        {
+            let last_rule = html
+                .rsplit_once(&format!("\n.markdown-body {selector} {{"))
+                .and_then(|(_, rest)| rest.split_once('}'))
+                .map(|(rule, _)| rule.trim());
+            assert_eq!(last_rule, Some(declaration), "{selector}");
+        }
+    }
+}
+
+#[test]
 fn github_html_uses_github_caution_icon_markup() {
     let source = "> [!CAUTION]\n> Callout body.\n";
 
