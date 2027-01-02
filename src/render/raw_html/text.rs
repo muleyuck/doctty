@@ -2,16 +2,10 @@
 //! HTML blocks.
 
 use super::{
-    scan::{NotATag, QuoteEnds, attributes, html_comment_len, html_tag_len},
-    tag::{RawHtmlTag, TextStyle, classify_raw_html_tag},
+    pieces::{Piece, pieces},
+    tag::{Tag, TagKind, TextStyle},
 };
 use crate::core::document::{BlockKind, InlineSegment, InlineStyle};
-
-/// Whether an HTML block is shown as its Markdown source rather than
-/// rendered. Both views decide with this, so they always agree.
-pub(crate) fn is_html_source_block(literal: &str) -> bool {
-    html_to_text(literal).is_none()
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BreakKind {
@@ -64,38 +58,65 @@ trait PlainTextOut {
     fn push_newline(&mut self, kind: BreakKind);
     fn href(&mut self) -> &mut Option<String>;
     fn open_styles(&mut self) -> &mut OpenStyles;
-    fn image(&mut self, _source: &str, _alt: &str) {}
+    fn image(&mut self, _tag: &Tag) {}
+    fn preformatted(&mut self, _open: bool) {}
+    /// Written like a Markdown list item.
+    fn start_item(&mut self) {
+        self.push_str("- ");
+    }
+    fn end_item(&mut self) {}
     /// Written like a Markdown thematic break.
     fn push_rule(&mut self) {
         self.push_str("---");
     }
 }
 
-fn apply_tag(out: &mut impl PlainTextOut, kind: RawHtmlTag, source: &str) {
-    match kind {
-        RawHtmlTag::LineBreak => line_break(out, BreakKind::LineBreak),
-        RawHtmlTag::Block => line_break(out, BreakKind::Block),
-        RawHtmlTag::Rule => {
+fn apply_tag(out: &mut impl PlainTextOut, tag: &Tag) {
+    match tag.kind {
+        TagKind::LineBreak => line_break(out, BreakKind::LineBreak),
+        TagKind::Block => line_break(out, BreakKind::Block),
+        TagKind::List => {
+            line_break(out, BreakKind::Block);
+            if !tag.open {
+                out.end_item();
+            }
+        }
+        TagKind::ListItem => {
+            line_break(out, BreakKind::Block);
+            if tag.open {
+                out.start_item();
+            } else {
+                out.end_item();
+            }
+        }
+        TagKind::Preformatted => {
+            line_break(out, BreakKind::Block);
+            out.preformatted(tag.open);
+        }
+        TagKind::Rule if tag.open => {
             line_break(out, BreakKind::Block);
             out.push_rule();
             line_break(out, BreakKind::Block);
         }
-        RawHtmlTag::Image => {
-            let alt = html_attr(source, "alt").unwrap_or_default();
-            out.image(source, &alt);
-            out.push_str(&alt);
+        TagKind::Image if tag.open => {
+            out.image(tag);
+            out.push_str(tag.attribute("alt").unwrap_or_default());
         }
-        RawHtmlTag::LinkStart => {
-            *out.href() = html_attr(source, "href").filter(|href| !href.is_empty());
+        TagKind::Link if tag.open => {
+            *out.href() = tag
+                .attribute("href")
+                .filter(|href| !href.is_empty())
+                .map(str::to_string);
         }
-        RawHtmlTag::LinkEnd => {
+        TagKind::Link => {
             if let Some(href) = out.href().take() {
                 out.push_space();
                 out.push_str(&format!("<{href}>"));
             }
         }
-        RawHtmlTag::Style { style, open } => out.open_styles().apply(style, open),
-        RawHtmlTag::Inline => {}
+        TagKind::Style(style) => out.open_styles().apply(style, tag.open),
+        // Browsers ignore `</hr>` and `</img>`.
+        TagKind::Rule | TagKind::Image | TagKind::Inline => {}
     }
 }
 
@@ -193,40 +214,26 @@ impl PlainTextOut for InlineOut<'_> {
     }
 }
 
-/// Comrak emits each inline tag as its own node, so only the tag itself is
-/// handled here; the text between tags arrives as ordinary text nodes.
-/// Comments are hidden and unsupported tags are kept as their source.
+/// Comrak emits each inline tag as its own node, and the text between tags
+/// arrives as ordinary text nodes. Text inside a node is what follows the
+/// first `>` of markup such as `<?a > b?>`.
 pub(crate) fn collect_inline_html(
     literal: &str,
     style: InlineStyle,
     parts: &mut Vec<InlineSegment>,
     state: &mut InlineHtmlState,
 ) {
-    if html_comment_len(literal).is_some() {
-        return;
-    }
-    let supported = html_tag_len(literal, QuoteEnds::of(literal))
-        .ok()
-        .and_then(|len| {
-            let source = &literal[..len];
-            classify_raw_html_tag(source).map(|kind| (kind, source))
-        });
-    let Some((kind, source)) = supported else {
-        parts.push(InlineSegment {
-            text: literal.to_string(),
-            style: state.style(style),
-        });
-        return;
+    let mut out = InlineOut {
+        parts,
+        state,
+        style,
     };
-    apply_tag(
-        &mut InlineOut {
-            parts,
-            state,
-            style,
-        },
-        kind,
-        source,
-    );
+    for piece in pieces(literal) {
+        match piece {
+            Piece::Text(text) => out.push_str(&htmlize::unescape(text)),
+            Piece::Tag(tag) => apply_tag(&mut out, &tag),
+        }
+    }
 }
 
 pub(crate) struct HtmlBlockText {
@@ -244,6 +251,11 @@ struct BlockOut {
     has_text: bool,
     href: Option<String>,
     styles: OpenStyles,
+    /// How many `<pre>` are open.
+    preformatted: usize,
+    /// A `<li>` whose text has not started. Its bullet waits for the text, so
+    /// that `<li><p>` does not leave the bullet on a line of its own.
+    pending_bullet: bool,
 }
 
 impl BlockOut {
@@ -253,12 +265,28 @@ impl BlockOut {
             .and_then(|last| last.text.chars().last())
     }
 
-    /// Entities never contain `<` or whitespace, so each chunk between them
-    /// decodes on its own; decoding chunks one by one keeps a reference split
-    /// by a tag, such as `&am<b>p;`, from being joined.
-    fn push_source_text(&mut self, chunk: &str) {
-        if !chunk.is_empty() {
-            self.push_str(&htmlize::unescape(chunk));
+    /// Adds source text as browsers lay it out: outside `<pre>`, white space
+    /// collapses into one space. HTML collapses only ASCII whitespace; NBSP
+    /// and U+3000 are content. So is a decoded reference such as `&#32;`, and
+    /// no reference contains white space, so each word decodes on its own.
+    fn push_source_text(&mut self, mut text: &str) {
+        while let Some(index) = text.find(|c: char| c.is_ascii_whitespace()) {
+            self.push_word(&text[..index]);
+            let (space, rest) = text[index..].split_at(1);
+            match space {
+                _ if self.preformatted == 0 => self.push_space(),
+                "\r" if rest.starts_with('\n') => {}
+                "\r" => self.push_str("\n"),
+                space => self.push_str(space),
+            }
+            text = rest;
+        }
+        self.push_word(text);
+    }
+
+    fn push_word(&mut self, word: &str) {
+        if !word.is_empty() {
+            self.push_str(&htmlize::unescape(word));
             self.has_text = true;
         }
     }
@@ -272,11 +300,11 @@ impl BlockOut {
         // Draining once keeps this linear when many segments are blank.
         let blank = segments
             .iter()
-            .take_while(|segment| segment.text.trim_start_matches([' ', '\n']).is_empty())
+            .take_while(|segment| segment.text.trim_start_matches('\n').is_empty())
             .count();
         segments.drain(..blank);
         if let Some(first) = segments.first_mut() {
-            first.text = first.text.trim_start_matches([' ', '\n']).to_string();
+            first.text = first.text.trim_start_matches('\n').to_string();
         }
         while let Some(last) = segments.last_mut() {
             last.text
@@ -297,6 +325,9 @@ impl PlainTextOut for BlockOut {
     fn push_str(&mut self, text: &str) {
         if text.is_empty() {
             return;
+        }
+        if text != "\n" && std::mem::take(&mut self.pending_bullet) {
+            self.push_str("- ");
         }
         let style = self.styles.on(InlineStyle::default());
         match self.segments.last_mut() {
@@ -345,76 +376,53 @@ impl PlainTextOut for BlockOut {
         self.has_text = true;
     }
 
-    fn image(&mut self, source: &str, alt: &str) {
+    fn image(&mut self, tag: &Tag) {
+        let attribute = |name| tag.attribute(name).map(str::to_string);
         self.images
-            .push(html_attr(source, "src").map(|src| BlockKind::Image {
+            .push(attribute("src").map(|src| BlockKind::Image {
                 src,
-                alt: alt.to_string(),
-                title: html_attr(source, "title"),
+                alt: attribute("alt").unwrap_or_default(),
+                title: attribute("title"),
             }));
     }
-}
 
-/// Plain-text rendering of an HTML block, or `None` when the block must be
-/// shown as its source: it holds a tag that doctty does not support, a
-/// `<!`/`<?` construct other than a comment, or neither a tag nor a comment.
-/// Rendering only part of a block would leave a mix the reader cannot make
-/// sense of. Comments are hidden, as github.com hides them.
-pub(crate) fn html_to_text(html: &str) -> Option<HtmlBlockText> {
-    let mut out = BlockOut::default();
-    let mut has_markup = false;
-    let mut rest = html;
-    // Input before this offset is known not to hold a tag.
-    let mut text_until = 0;
-    let quote_ends = QuoteEnds::of(html);
-
-    // HTML collapses only ASCII whitespace; NBSP and U+3000 are content.
-    while let Some(index) = rest.find(|c: char| c == '<' || c.is_ascii_whitespace()) {
-        out.push_source_text(&rest[..index]);
-        rest = &rest[index..];
-        let offset = html.len() - rest.len();
-
-        if let Some(after) = rest.strip_prefix(|c: char| c.is_ascii_whitespace()) {
-            out.push_space();
-            rest = after;
-            continue;
-        }
-        if offset < text_until {
-            out.push_source_text("<");
-            rest = &rest[1..];
-            continue;
-        }
-        if let Some(len) = html_comment_len(rest) {
-            rest = &rest[len..];
-            has_markup = true;
-            continue;
-        }
-        if rest.starts_with("<!") || rest.starts_with("<?") {
-            return None;
-        }
-        let len = match html_tag_len(rest, quote_ends.skip(offset)) {
-            Ok(len) => len,
-            Err(NotATag { len }) => {
-                text_until = offset + len;
-                continue;
-            }
+    fn preformatted(&mut self, open: bool) {
+        self.preformatted = if open {
+            self.preformatted + 1
+        } else {
+            self.preformatted.saturating_sub(1)
         };
-        let source = &rest[..len];
-        rest = &rest[len..];
-        apply_tag(&mut out, classify_raw_html_tag(source)?, source);
-        has_markup = true;
     }
-    out.push_source_text(rest);
 
-    has_markup.then(|| out.finish())
+    fn start_item(&mut self) {
+        self.pending_bullet = true;
+    }
+
+    fn end_item(&mut self) {
+        self.pending_bullet = false;
+    }
 }
 
-/// The value of attribute `name` in the source of one start tag, with its
-/// character references decoded. The rich view writes values as they are.
-fn html_attr(tag: &str, name: &str) -> Option<String> {
-    let tag = tag.strip_prefix('<')?;
-    let rest = tag.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '-');
-    attributes(rest)
-        .find(|(attr_name, _)| attr_name.eq_ignore_ascii_case(name))
-        .map(|(_, value)| htmlize::unescape_attribute(value).into_owned())
+/// Plain-text rendering of an HTML block.
+pub(crate) fn html_to_text(html: &str) -> HtmlBlockText {
+    let mut out = BlockOut::default();
+    let mut starts_pre = false;
+    for piece in pieces(html) {
+        match piece {
+            Piece::Text(mut text) => {
+                if starts_pre {
+                    // Browsers drop a line break right after `<pre>`.
+                    text = text.strip_prefix('\r').unwrap_or(text);
+                    text = text.strip_prefix('\n').unwrap_or(text);
+                }
+                out.push_source_text(text);
+                starts_pre = false;
+            }
+            Piece::Tag(tag) => {
+                apply_tag(&mut out, &tag);
+                starts_pre = tag.open && tag.kind == TagKind::Preformatted;
+            }
+        }
+    }
+    out.finish()
 }

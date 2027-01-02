@@ -1,4 +1,4 @@
 <div align="center">
 <h1 id="user-content-fixture-header">Fixture Header<a
-Paragraph with inline HTML<br/>kept as text.
+Paragraph with inline HTML<br>kept as text.
 </div>

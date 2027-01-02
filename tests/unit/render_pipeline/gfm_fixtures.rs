@@ -70,7 +70,7 @@ fn html_wrapper_fixture_preserves_raw_html_markers_in_github_html() {
 
     assert!(body.contains(r#"<div align="center">"#));
     assert!(body.contains(r#"<h1 id="user-content-fixture-header">Fixture Header<a"#));
-    assert!(body.contains("Paragraph with inline HTML<br/>kept as text."));
+    assert!(body.contains("Paragraph with inline HTML<br>kept as text."));
     assert!(body.contains("</div>"));
 }
 
@@ -139,13 +139,11 @@ fn centered_block_fixture_ignores_extra_attrs_but_restores_centered_html() {
         "centered wrapper should be restored even when the source had extra attrs, got:\n{body}"
     );
     assert!(
-        body.contains(
-            r#"<img src="../../../../examples/pixel.png" alt="marry.fun" width="240" />"#
-        ),
+        body.contains(r#"<img src="../../../../examples/pixel.png" alt="marry.fun" width="240">"#),
         "primary centered image should be restored, got:\n{body}"
     );
     assert!(
-        body.contains(r#"<a href="https://example.com/live"><img src="../badges-local/badge-ci.svg" alt="Live Demo" height="28" /></a>"#),
+        body.contains(r#"<a href="https://example.com/live"><img src="../badges-local/badge-ci.svg" alt="Live Demo" height="28"></a>"#),
         "badge row should keep nested links and images even when img had ignored attrs, got:\n{body}"
     );
     assert!(
@@ -171,7 +169,7 @@ fn details_fixture_restores_details_and_summary_markup() {
     let body = extract_article_body(&html);
 
     assert!(
-        body.contains(r#"<details open>"#),
+        body.contains(r#"<details open="">"#),
         "details tag should be restored, got:\n{body}"
     );
     assert!(
@@ -201,12 +199,12 @@ fn picture_fixture_restores_picture_and_source_markup() {
         "picture tag should be restored, got:\n{body}"
     );
     assert!(
-        body.contains(r#"<source media="(prefers-color-scheme: dark)" srcset="../../../../examples/pixel.png" />"#),
+        body.contains(r#"<source media="(prefers-color-scheme: dark)" srcset="../../../../examples/pixel.png">"#),
         "dark-mode source should be restored, got:\n{body}"
     );
     assert!(
         body.contains(
-            r#"<img src="../../../../examples/pixel.png" alt="Responsive banner" width="96" />"#
+            r#"<img src="../../../../examples/pixel.png" alt="Responsive banner" width="96">"#
         ),
         "fallback img should be restored, got:\n{body}"
     );
