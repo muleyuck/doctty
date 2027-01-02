@@ -309,19 +309,13 @@ fn github_html_uses_viewport_relative_article_width() {
 }
 
 #[test]
-fn github_html_uses_generic_align_rules_for_singleton_images() {
-    let html = build_github_html(
-        "<div align=\"center\"><img src=\"pixel.png\" alt=\"fixture\" width=\"120\" /></div>\n",
-        std::path::Path::new("."),
-        Theme::Dark,
-        MermaidMode::Disabled,
-    )
-    .unwrap_or_else(|error| panic!("html should render: {error}"));
+fn github_html_leaves_the_align_attribute_to_the_browser() {
+    // `text-align: center` would center the text of a table's cells and not
+    // the table, unlike what browsers do for `<div align="center">`.
+    let html = render("<div align=\"center\"><table><tr><td>a</td></tr></table></div>\n");
 
-    assert!(html.contains(r#".markdown-body [align] > img:only-child {"#));
-    assert!(html.contains(r#".markdown-body [align="center"] > img:only-child {"#));
-    assert!(html.contains("margin-left: auto;"));
-    assert!(html.contains("margin-right: auto;"));
+    assert!(html.contains("<div align=\"center\"><table>"), "{html}");
+    assert!(!html.contains(".markdown-body [align"));
 }
 
 #[test]
@@ -529,6 +523,7 @@ fn both_views_show_the_same_text_of_raw_html() {
         "a < b <2 </ c <d e",
         "a <g-h i>b</g-h>",
         "<pre>\n a <b>b</b>\n</pre>",
+        "<caption>a</caption> <colgroup><col></colgroup> b",
     ] {
         // Inside a paragraph, and as an HTML block.
         for source in [format!("x {html}\n"), format!("<div>\nx {html}\n</div>\n")] {
@@ -563,6 +558,10 @@ fn github_html_keeps_the_tags_and_attributes_that_github_keeps() {
         (
             "<picture><source srcset=\"javascript:x\"></picture>",
             "<picture><source></picture>",
+        ),
+        (
+            "<TABLE align=\"center\" bgcolor=\"red\"><tr valign=\"top\"><td colspan=\"2\" rowspan=\"3\" width=\"50%\" style=\"x\" nowrap>a</td></tr></TABLE>",
+            "<table align=\"center\"><tr valign=\"top\"><td colspan=\"2\" rowspan=\"3\" width=\"50%\" nowrap=\"\">a</td></tr></table>",
         ),
     ] {
         let html = render(&format!("{source}\n"));

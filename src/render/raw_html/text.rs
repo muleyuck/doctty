@@ -50,7 +50,7 @@ impl OpenStyles {
 
 /// Where a tag's plain text goes: the segments of a paragraph, or those of
 /// a whole HTML block. `apply_tag` writes each tag's effect once for both.
-trait PlainTextOut {
+trait PlainTextOut: Sized {
     fn push_str(&mut self, text: &str);
     fn push_space(&mut self);
     fn trim_end_spaces(&mut self);
@@ -68,6 +68,11 @@ trait PlainTextOut {
     /// Written like a Markdown thematic break.
     fn push_rule(&mut self) {
         self.push_str("---");
+    }
+    /// A table tag. A paragraph only gets the line breaks around it, because
+    /// a table that starts its line is an HTML block.
+    fn table_tag(&mut self, _tag: &Tag) {
+        line_break(self, BreakKind::Block);
     }
 }
 
@@ -93,6 +98,7 @@ fn apply_tag(out: &mut impl PlainTextOut, tag: &Tag) {
             line_break(out, BreakKind::Block);
             out.preformatted(tag.open);
         }
+        TagKind::Table | TagKind::TableRow | TagKind::TableCell => out.table_tag(tag),
         TagKind::Rule if tag.open => {
             line_break(out, BreakKind::Block);
             out.push_rule();
@@ -242,6 +248,18 @@ pub(crate) struct HtmlBlockText {
     pub(crate) lone_image: Option<BlockKind>,
 }
 
+/// The table row being written, like a Markdown one: `| a | b |`.
+#[derive(Default)]
+struct Row {
+    /// Whether a cell has text. A row without text is left out, as the blank
+    /// lines around Markdown in a cell split a table into such pieces.
+    has_text: bool,
+    /// Cells opened since the last text. Their bars wait for the next text.
+    pending_cells: usize,
+    /// How many tables are open inside the cells.
+    nested_tables: usize,
+}
+
 #[derive(Default)]
 struct BlockOut {
     /// Never holds an empty segment, so the last one ends the text.
@@ -256,9 +274,76 @@ struct BlockOut {
     /// A `<li>` whose text has not started. Its bullet waits for the text, so
     /// that `<li><p>` does not leave the bullet on a line of its own.
     pending_bullet: bool,
+    row: Option<Row>,
 }
 
 impl BlockOut {
+    /// Adds `text` without the bullet and the bars that wait for text.
+    fn append(&mut self, text: &str) {
+        self.append_styled(text, self.styles.on(InlineStyle::default()));
+    }
+
+    fn append_styled(&mut self, text: &str, style: InlineStyle) {
+        match self.segments.last_mut() {
+            Some(last) if last.style == style => last.text.push_str(text),
+            _ => self.segments.push(InlineSegment {
+                text: text.to_string(),
+                style,
+            }),
+        }
+    }
+
+    /// Writes the bars of the cells opened since the last text.
+    fn start_cell_text(&mut self) {
+        let Some(row) = &mut self.row else { return };
+        let cells = std::mem::take(&mut row.pending_cells);
+        if cells == 0 {
+            return;
+        }
+        let bars = " | ".repeat(cells);
+        let is_first = !std::mem::replace(&mut row.has_text, true);
+        if is_first {
+            self.append_styled(&bars[1..], InlineStyle::default());
+        } else {
+            self.trim_end();
+            self.append_styled(&bars, InlineStyle::default());
+        }
+    }
+
+    /// Drops the spaces and line breaks at the end of the text.
+    fn trim_end(&mut self) {
+        while let Some(last) = self.segments.last_mut() {
+            last.text
+                .truncate(last.text.trim_end_matches([' ', '\n']).len());
+            if !last.text.is_empty() {
+                break;
+            }
+            self.segments.pop();
+        }
+    }
+
+    fn end_row(&mut self) {
+        if self.row.as_ref().is_some_and(|row| row.has_text) {
+            self.trim_end();
+            self.start_cell_text();
+            self.append_styled(" |", InlineStyle::default());
+        }
+        self.row = None;
+        self.pending_bullet = false;
+        line_break(self, BreakKind::Block);
+    }
+
+    /// Whether line breaks become spaces here. A row takes one line, as in a
+    /// Markdown table; only `<pre>` keeps its lines.
+    fn is_one_line(&self) -> bool {
+        self.row.is_some() && self.preformatted == 0
+    }
+
+    /// Whether the text so far of the current cell is empty.
+    fn at_cell_start(&self) -> bool {
+        self.row.as_ref().is_some_and(|row| row.pending_cells > 0)
+    }
+
     fn last_char(&self) -> Option<char> {
         self.segments
             .last()
@@ -276,7 +361,7 @@ impl BlockOut {
             match space {
                 _ if self.preformatted == 0 => self.push_space(),
                 "\r" if rest.starts_with('\n') => {}
-                "\r" => self.push_str("\n"),
+                "\r" | "\n" => self.push_newline(BreakKind::LineBreak),
                 space => self.push_str(space),
             }
             text = rest;
@@ -292,10 +377,12 @@ impl BlockOut {
     }
 
     fn finish(mut self) -> HtmlBlockText {
+        self.end_row();
         let lone_image = match self.images.as_mut_slice() {
             [image @ Some(_)] if !self.has_text => image.take(),
             _ => None,
         };
+        self.trim_end();
         let mut segments = self.segments;
         // Draining once keeps this linear when many segments are blank.
         let blank = segments
@@ -305,14 +392,6 @@ impl BlockOut {
         segments.drain(..blank);
         if let Some(first) = segments.first_mut() {
             first.text = first.text.trim_start_matches('\n').to_string();
-        }
-        while let Some(last) = segments.last_mut() {
-            last.text
-                .truncate(last.text.trim_end_matches([' ', '\n']).len());
-            if !last.text.is_empty() {
-                break;
-            }
-            segments.pop();
         }
         HtmlBlockText {
             segments,
@@ -326,22 +405,21 @@ impl PlainTextOut for BlockOut {
         if text.is_empty() {
             return;
         }
-        if text != "\n" && std::mem::take(&mut self.pending_bullet) {
-            self.push_str("- ");
+        self.start_cell_text();
+        if std::mem::take(&mut self.pending_bullet) {
+            self.append("- ");
         }
-        let style = self.styles.on(InlineStyle::default());
-        match self.segments.last_mut() {
-            Some(last) if last.style == style => last.text.push_str(text),
-            _ => self.segments.push(InlineSegment {
-                text: text.to_string(),
-                style,
-            }),
+        // A reference such as `&#10;` or an `alt` can hold a line break.
+        if self.is_one_line() && text.contains('\n') {
+            self.append(&text.replace('\n', " "));
+        } else {
+            self.append(text);
         }
     }
 
     fn push_space(&mut self) {
-        if self.last_char().is_some_and(|c| c != ' ' && c != '\n') {
-            self.push_str(" ");
+        if !self.at_cell_start() && self.last_char().is_some_and(|c| c != ' ' && c != '\n') {
+            self.append(" ");
         }
     }
 
@@ -360,7 +438,11 @@ impl PlainTextOut for BlockOut {
     }
 
     fn push_newline(&mut self, _kind: BreakKind) {
-        self.push_str("\n");
+        if self.is_one_line() {
+            self.push_space();
+        } else if !self.at_cell_start() {
+            self.append("\n");
+        }
     }
 
     fn href(&mut self) -> &mut Option<String> {
@@ -400,6 +482,35 @@ impl PlainTextOut for BlockOut {
 
     fn end_item(&mut self) {
         self.pending_bullet = false;
+    }
+
+    fn table_tag(&mut self, tag: &Tag) {
+        let Some(row) = &mut self.row else {
+            line_break(self, BreakKind::Block);
+            if tag.open && tag.kind == TagKind::TableCell {
+                self.row = Some(Row {
+                    pending_cells: 1,
+                    ..Row::default()
+                });
+            }
+            return;
+        };
+        // A table inside a cell is text of that cell.
+        if tag.kind == TagKind::Table && (tag.open || row.nested_tables > 0) {
+            row.nested_tables = if tag.open {
+                row.nested_tables + 1
+            } else {
+                row.nested_tables - 1
+            };
+            line_break(self, BreakKind::Block);
+        } else if row.nested_tables > 0 {
+            line_break(self, BreakKind::Block);
+        } else if tag.kind != TagKind::TableCell {
+            self.end_row();
+        } else if tag.open {
+            row.pending_cells += 1;
+            self.pending_bullet = false;
+        }
     }
 }
 
