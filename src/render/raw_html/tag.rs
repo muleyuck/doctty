@@ -23,6 +23,12 @@ pub(crate) enum TagKind {
     Preformatted,
     /// `<hr>`.
     Rule,
+    /// `<table>`.
+    Table,
+    /// `<tr>`, or a group of rows such as `<tbody>`.
+    TableRow,
+    /// `<td>` or `<th>`.
+    TableCell,
     /// `<a>`, with or without `href`.
     Link,
     /// `<img>`.
@@ -89,8 +95,9 @@ const TAGS_SHOWN_AS_TEXT: &[&str] = &[
 /// Attributes that are kept on any tag, in addition to those that
 /// `attribute_check` names.
 const KEPT_ATTRIBUTES: &[&str] = &[
-    "align", "alt", "clear", "dir", "height", "hspace", "lang", "media", "noshade", "open", "size",
-    "sizes", "start", "title", "type", "value", "width",
+    "align", "alt", "clear", "colspan", "dir", "frame", "height", "hspace", "lang", "media",
+    "noshade", "nowrap", "open", "rowspan", "rules", "size", "sizes", "start", "title", "type",
+    "valign", "value", "width",
 ];
 
 /// The one list of tags that are rendered. `None` means that the tag is
@@ -104,6 +111,9 @@ fn tag_kind(name: &str) -> Option<TagKind> {
         "ul" | "ol" => TagKind::List,
         "li" => TagKind::ListItem,
         "pre" => TagKind::Preformatted,
+        "table" => TagKind::Table,
+        "thead" | "tbody" | "tfoot" | "tr" => TagKind::TableRow,
+        "td" | "th" => TagKind::TableCell,
         "div" | "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "details" | "summary" | "dl"
         | "dt" | "dd" | "blockquote" | "section" => TagKind::Block,
         "b" | "strong" => TagKind::Style(TextStyle::Bold),

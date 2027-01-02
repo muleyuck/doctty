@@ -161,7 +161,7 @@ Raw HTML follows what GitHub does, in both the rich view and plain-text output:
 
 - The tags in the table below are rendered. Only a fixed set of their attributes is kept, such as `align`, `width`, `href`, `src` and `id`; others, such as `style` and `onclick`, are ignored.
 - `<script>`, `<style>`, `<iframe>`, `<title>`, `<textarea>`, `<xmp>`, `<noembed>`, `<noframes>` and `<plaintext>` are shown as written.
-- Any other tag is ignored, and its content is shown. HTML tables are not rendered yet, so they fall under this rule.
+- Any other tag is ignored, and its content is shown.
 - HTML comments, `<!DOCTYPE>` and `<?…?>` are hidden.
 - A link or image whose URL is not safe loses its URL. Safe URLs are relative ones, `http`, `https` and `mailto`.
 
@@ -170,7 +170,8 @@ Raw HTML follows what GitHub does, in both the rich view and plain-text output:
 | `<div>`, `<p>`, `<h1>`–`<h6>`, `<details>`, `<summary>`, `<section>`, `<blockquote>`, `<ul>`, `<ol>`, `<dl>`, `<dt>`, `<dd>` | Their text on separate lines |
 | `<li>` | Its text on a line that starts with `- ` |
 | `<pre>` | Its text with its line breaks and spaces |
-| `<br>` | Line break (a space inside Markdown headings and table cells) |
+| `<table>`, `<thead>`, `<tbody>`, `<tfoot>`, `<tr>`, `<th>`, `<td>` | Each row on one line, such as `\| a \| b \|`. `<pre>` in a cell keeps its lines, and Markdown between blank lines in a cell is printed as usual, outside the row |
+| `<br>` | Line break (a space inside table cells and Markdown headings) |
 | `<hr>` | `---` on its own line |
 | `<a href>` | Link text followed by `<url>`, like a Markdown link |
 | `<img>` | Shown as an image when it is the only content of its block; otherwise its alt text |

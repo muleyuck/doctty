@@ -529,6 +529,7 @@ fn both_views_show_the_same_text_of_raw_html() {
         "a < b <2 </ c <d e",
         "a <g-h i>b</g-h>",
         "<pre>\n a <b>b</b>\n</pre>",
+        "<caption>a</caption> <colgroup><col></colgroup> b",
     ] {
         // Inside a paragraph, and as an HTML block.
         for source in [format!("x {html}\n"), format!("<div>\nx {html}\n</div>\n")] {
@@ -563,6 +564,10 @@ fn github_html_keeps_the_tags_and_attributes_that_github_keeps() {
         (
             "<picture><source srcset=\"javascript:x\"></picture>",
             "<picture><source></picture>",
+        ),
+        (
+            "<TABLE align=\"center\" bgcolor=\"red\"><tr valign=\"top\"><td colspan=\"2\" rowspan=\"3\" width=\"50%\" style=\"x\" nowrap>a</td></tr></TABLE>",
+            "<table align=\"center\"><tr valign=\"top\"><td colspan=\"2\" rowspan=\"3\" width=\"50%\" nowrap=\"\">a</td></tr></table>",
         ),
     ] {
         let html = render(&format!("{source}\n"));

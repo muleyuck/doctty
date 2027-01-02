@@ -377,6 +377,63 @@ fn prints_html_lists_and_preformatted_text_by_line() {
 }
 
 #[test]
+fn prints_html_tables_like_markdown_tables() {
+    for (source, expected) in [
+        (
+            "<table>\n  <thead>\n    <tr><th>A</th><th>B</th></tr>\n  </thead>\n  <tbody>\n    <tr>\n      <td><b>a</b> x</td>\n      <td>b</td>\n    </tr>\n  </tbody>\n</table>",
+            "| A | B |\n| a x | b |",
+        ),
+        // Empty cells keep their place; rows without text are left out.
+        (
+            "<table><tr><td></td><td>b</td><td></td><td>d</td><td></td></tr><tr><td></td></tr></table>",
+            "|  | b |  | d |  |",
+        ),
+        // End tags can be left out.
+        (
+            "<table><tr><td>a<td>b<tr><td>c</table>d",
+            "| a | b |\n| c |\nd",
+        ),
+        // Lines in a cell are joined, except those of `<pre>`.
+        (
+            "<table><tr><td>\n<p>a</p><p>b<br>c</p>\n</td><td><ul><li>d</li><li></li></ul></td><td>e</td></tr></table>",
+            "| a b c | - d | e |",
+        ),
+        (
+            "<table><tr><td><pre>\n  a\n    b\n</pre></td><td>c</td></tr></table>",
+            "|   a\n    b | c |",
+        ),
+        (
+            "<table><caption>t</caption><tr><td>a<table><tr><td>b</td><td>c</td></tr></table></td><td>d</td></tr></table>",
+            "t\n| a b c | d |",
+        ),
+        (
+            "<table><tr><td><a href=\"x\">a</a></td><td><img src=\"b.png\" alt=\"b\"></td></tr></table>",
+            "| a <x> | b |",
+        ),
+        (
+            "<table><tr><td>a&#10;b</td><td><img src=\"c.png\" alt=\"c\nd\"></td></tr></table>",
+            "| a b | c d |",
+        ),
+    ] {
+        assert_eq!(
+            paragraph_texts(&format!("{source}\n")),
+            vec![expected],
+            "source: {source}"
+        );
+    }
+}
+
+#[test]
+fn prints_the_parts_of_an_html_table_around_markdown() {
+    assert_eq!(
+        paragraph_texts(
+            "<table>\n<tr><th>A</th><th>B</th></tr>\n<tr><td>\n\n**a**\n\n</td><td>\n\nb\n\n</td></tr>\n<tr><td>c</td><td>\n\nd\n\n</td></tr></table>\n"
+        ),
+        vec!["| A | B |", "a", "b", "| c |  |", "d"]
+    );
+}
+
+#[test]
 fn hides_html_comments_like_github() {
     assert_eq!(
         paragraph_texts("a\n\n<!-- hidden -->\n\n<!--\nmulti\nline\n-->\n\nb\n"),
