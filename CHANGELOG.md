@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.5.0](https://github.com/muleyuck/doctty/compare/v0.4.0...v0.5.0) (2027-01-02)
+
+
+### Features
+
+* follow links by clicking in the interactive view ([#170](https://github.com/muleyuck/doctty/issues/170)) ([1d2ef85](https://github.com/muleyuck/doctty/commit/1d2ef85ee79249a243f2a9138666b803b1ea5fdf))
+* ignore unsupported HTML tags and show their content, as github.com does ([#178](https://github.com/muleyuck/doctty/issues/178)) ([b14f6aa](https://github.com/muleyuck/doctty/commit/b14f6aa5a38a39ee29253f3774780df0c62cf348)), closes [#71](https://github.com/muleyuck/doctty/issues/71)
+* render HTML tables ([#179](https://github.com/muleyuck/doctty/issues/179)) ([e0fa1a4](https://github.com/muleyuck/doctty/commit/e0fa1a4d51ccc754e4d6866b160e11e56fb91ae1))
+* show files that are not Markdown as source code ([#164](https://github.com/muleyuck/doctty/issues/164)) ([59c17cd](https://github.com/muleyuck/doctty/commit/59c17cdd15ab420c797e418c7e24301bdb269991))
+
+
+### Bug Fixes
+
+* draw text in the system font, as github.com does ([#173](https://github.com/muleyuck/doctty/issues/173)) ([9f460a1](https://github.com/muleyuck/doctty/commit/9f460a1da318f133849d2ff3335052fde768a806))
+* match github.com's links, alert icons and rules ([#172](https://github.com/muleyuck/doctty/issues/172)) ([e43dce7](https://github.com/muleyuck/doctty/commit/e43dce78f46ae3c3a07801b65ac5dbb7da99a38b))
+* render common raw HTML forms that were shown as source ([#169](https://github.com/muleyuck/doctty/issues/169)) ([2fb3061](https://github.com/muleyuck/doctty/commit/2fb306152ea918073870868ab8cd50abaef8aa53))
+
 ## [0.4.0](https://github.com/muleyuck/doctty/compare/v0.3.0...v0.4.0) (2026-12-27)
 
 
