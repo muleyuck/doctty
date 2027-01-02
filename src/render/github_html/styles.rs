@@ -88,28 +88,6 @@ body {
 .markdown-body img:not([height]) {
   height: auto;
 }
-.markdown-body [align="center"] {
-  text-align: center;
-}
-.markdown-body [align="left"] {
-  text-align: left;
-}
-.markdown-body [align="right"] {
-  text-align: right;
-}
-.markdown-body [align] > img:only-child {
-  display: block;
-}
-.markdown-body [align="center"] > img:only-child {
-  margin-left: auto;
-  margin-right: auto;
-}
-.markdown-body [align="right"] > img:only-child {
-  margin-left: auto;
-}
-.markdown-body [align="left"] > img:only-child {
-  margin-right: auto;
-}
 .markdown-body .doctty-math-inline > math[display="block"] {
   display: inline;
 }
