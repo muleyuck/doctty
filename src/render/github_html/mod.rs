@@ -151,6 +151,8 @@ pub fn build_source_page(
     })
 }
 
+/// The elements around `body_html` are ones that raw HTML cannot write, so that
+/// an extra end tag in the document, such as `</div>`, does not close them.
 fn page_html(body_html: &str, base_dir: &Path, theme: Theme) -> String {
     format!(
         r#"<!DOCTYPE html>
@@ -162,11 +164,11 @@ fn page_html(body_html: &str, base_dir: &Path, theme: Theme) -> String {
   <style>{styles}</style>
 </head>
 <body>
-  <div class="doctty-page">
+  <main class="doctty-page">
     <article class="markdown-body entry-content container-lg">
       {body_html}
     </article>
-  </div>
+  </main>
 </body>
 </html>"#,
         color_mode = theme.as_str(),
