@@ -19,8 +19,6 @@ pub(super) fn theme_styles(theme: Theme) -> &'static str {
 
 fn build_theme_styles(theme_css: &str, theme_overrides: &str) -> String {
     [
-        font_face_css().as_str(),
-        "\n",
         theme_css,
         "\n",
         COMMON_OVERRIDES,
@@ -46,36 +44,6 @@ fn source_file_css() -> String {
 fn html_source_css() -> String {
     format!(
         ".markdown-body .{HTML_SOURCE_CLASS} {{\n  white-space: pre-wrap;\n  overflow-wrap: break-word;\n  margin-bottom: 16px;\n}}"
-    )
-}
-
-pub const MONA_SANS_URL: &str = "doctty-file://doctty-assets/fonts/MonaSansVF.woff2";
-
-pub fn mona_sans_woff2() -> &'static [u8] {
-    include_bytes!("../assets/fonts/MonaSansVF.woff2")
-}
-
-fn font_face_css() -> String {
-    format!(
-        r#"
-@font-face {{
-  font-family: 'Mona Sans VF';
-  src: url('{MONA_SANS_URL}') format('woff2');
-  font-weight: 200 900;
-  font-stretch: 75% 125%;
-  font-style: normal;
-  font-optical-sizing: auto;
-}}
-
-@font-face {{
-  font-family: 'Mona Sans VF';
-  src: url('{MONA_SANS_URL}') format('woff2');
-  font-weight: 200 900;
-  font-stretch: 75% 125%;
-  font-style: italic;
-  font-optical-sizing: auto;
-}}
-"#
     )
 }
 
@@ -116,8 +84,6 @@ body {
   width: calc(100vw - 16px);
   max-width: none;
   background: transparent;
-  font-family: 'Mona Sans VF', -apple-system, system-ui, "Segoe UI", "Noto Sans",
-    Helvetica, Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
 }
 .markdown-body a {
   text-decoration: underline;

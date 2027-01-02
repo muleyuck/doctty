@@ -29,7 +29,6 @@ mod styles;
 #[cfg(test)]
 mod tests;
 
-pub use self::styles::{MONA_SANS_URL, mona_sans_woff2};
 use self::{
     alert::write_alert_start,
     code_block::{info_lang, write_code_block},

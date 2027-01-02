@@ -12,8 +12,6 @@ pub struct SnapshotDiagnostics {
     #[serde(default)]
     pub fonts_ready: bool,
     #[serde(default)]
-    pub prose_font_ready: bool,
-    #[serde(default)]
     pub images_ready: bool,
     #[serde(default)]
     pub mermaids_ready: bool,

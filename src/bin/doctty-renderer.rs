@@ -26,7 +26,7 @@ mod renderer_viewer {
         path::{Path, PathBuf},
         process::{Child, Command, Stdio},
         sync::{
-            Arc, Mutex, OnceLock, PoisonError,
+            Arc, Mutex, PoisonError,
             atomic::{AtomicBool, AtomicU64, Ordering},
             mpsc::{self, Receiver, Sender, TryRecvError},
         },
@@ -57,7 +57,7 @@ mod renderer_viewer {
         },
         io::browser,
         render::{
-            github_html::{GithubPage, build_github_page, build_source_page, mona_sans_woff2},
+            github_html::{GithubPage, build_github_page, build_source_page},
             source_file::is_markdown_file,
         },
     };
@@ -801,26 +801,10 @@ mod renderer_viewer {
             .retain(|running| *running != pid);
     }
 
-    // The font is the same for every launch, so encode it once.
-    fn bundled_font_base64() -> &'static str {
-        static ENCODED: OnceLock<String> = OnceLock::new();
-        ENCODED.get_or_init(|| STANDARD.encode(mona_sans_woff2()))
-    }
-
-    // Validates the first reply of every helper launch. A helper that did not
-    // load the bundled font would render pages whose CSS points at it in a
-    // fallback face, so it fails the launch instead.
+    // Validates the first reply of every helper launch.
     fn check_ready(ready: &Value) -> Result<()> {
         if ready["kind"] != "ready" {
             bail!("expected WebKit readiness response: {ready}");
-        }
-        let expected = mona_sans_woff2().len() as u64;
-        if ready["fontBytes"].as_u64() != Some(expected)
-            || ready.get("fontError").is_some_and(|flag| *flag != false)
-        {
-            bail!(
-                "WebKit helper did not load the bundled font (expected {expected} bytes): {ready}"
-            );
         }
         Ok(())
     }
@@ -887,11 +871,7 @@ mod renderer_viewer {
                 .push(pid);
             let pipes = (|| -> Result<_> {
                 let mut input = child.stdin.take().context("missing Swift stdin")?;
-                writeln!(
-                    input,
-                    "{}",
-                    json!({ "html": page.html, "font": bundled_font_base64() })
-                )?;
+                writeln!(input, "{}", json!({ "html": page.html }))?;
                 input.flush()?;
                 let output = child.stdout.take().context("missing Swift stdout")?;
                 Ok((input, output))
@@ -3930,7 +3910,7 @@ mod renderer_viewer {
             Missing,
         }
 
-        // The `ready` a helper that loaded the bundled font sends.
+        // The `ready` a working helper sends.
         fn ready_json(page: &WebKitPage, root: ReadyRoot) -> Result<Value> {
             let read_root = match root {
                 ReadyRoot::PageRoot => Some(fs::canonicalize(&page.read_root)?),
@@ -3941,8 +3921,6 @@ mod renderer_viewer {
                 "kind": "ready",
                 "height": 100,
                 "readRoot": read_root,
-                "fontBytes": mona_sans_woff2().len(),
-                "fontError": false,
             }))
         }
 
@@ -3999,85 +3977,20 @@ mod renderer_viewer {
         }
 
         #[test]
-        fn first_message_carries_the_bundled_font_as_base64() -> Result<()> {
+        fn launch_rejects_a_first_reply_that_is_not_ready_and_reaps_the_helper() -> Result<()> {
             let dir = tempfile::tempdir()?;
-            let log = dir.path().join("first.log");
             let page = test_page(dir.path());
-            let _helper = fake_helper_replying(
+            let pid_file = dir.path().join("pid");
+            let Err(error) = fake_helper_replying(
                 &page,
-                &ready_json(&page, ReadyRoot::PageRoot)?,
-                &format!("printf '%s\\n' \"$first\" > '{}'", log.display()),
+                &json!({ "kind": "dimensions", "height": 100 }),
+                &format!("echo $$ > '{}'", pid_file.display()),
                 "sleep 5",
-            )?;
-            let first: Value = serde_json::from_str(fs::read_to_string(&log)?.trim())?;
-            assert_eq!(first["html"], "<p>x</p>");
-            let font = STANDARD.decode(first["font"].as_str().context("font is a string")?)?;
-            assert_eq!(font, mona_sans_woff2());
-            Ok(())
-        }
-
-        #[test]
-        fn launch_accepts_ready_with_the_font_length_and_no_font_error_field() -> Result<()> {
-            let dir = tempfile::tempdir()?;
-            let page = test_page(dir.path());
-            let mut ready = ready_json(&page, ReadyRoot::PageRoot)?;
-            ready.as_object_mut().context("object")?.remove("fontError");
-            fake_helper_replying(&page, &ready, ":", "sleep 5")?;
-            Ok(())
-        }
-
-        #[test]
-        fn launch_rejects_a_ready_that_did_not_load_the_font_and_reaps_the_helper() -> Result<()> {
-            let dir = tempfile::tempdir()?;
-            let page = test_page(dir.path());
-            let good = ready_json(&page, ReadyRoot::PageRoot)?;
-            let with = |key: &str, value: Option<Value>| {
-                let mut ready = good.clone();
-                if let Some(fields) = ready.as_object_mut() {
-                    match value {
-                        Some(value) => fields.insert(key.to_owned(), value),
-                        None => fields.remove(key),
-                    };
-                }
-                ready
+            ) else {
+                panic!("launch should fail");
             };
-            let length = mona_sans_woff2().len();
-            let cases = [
-                ("fontBytes missing", with("fontBytes", None)),
-                (
-                    "fontBytes one short",
-                    with("fontBytes", Some(json!(length - 1))),
-                ),
-                (
-                    "fontBytes one over",
-                    with("fontBytes", Some(json!(length + 1))),
-                ),
-                (
-                    "fontBytes not a number",
-                    with("fontBytes", Some(json!("x"))),
-                ),
-                ("fontError true", with("fontError", Some(json!(true)))),
-                ("fontError null", with("fontError", Some(json!(null)))),
-                ("fontError string", with("fontError", Some(json!("true")))),
-                ("fontError number", with("fontError", Some(json!(0)))),
-                ("fontError object", with("fontError", Some(json!({})))),
-            ];
-            for (name, ready) in cases {
-                let pid_file = dir.path().join("pid");
-                let Err(error) = fake_helper_replying(
-                    &page,
-                    &ready,
-                    &format!("echo $$ > '{}'", pid_file.display()),
-                    "sleep 5",
-                ) else {
-                    panic!("{name}: launch should fail");
-                };
-                assert!(
-                    error.to_string().contains("bundled font"),
-                    "{name}: {error}"
-                );
-                assert!(process_is_gone(&pid_file)?, "{name}: helper still running");
-            }
+            assert!(error.to_string().contains("readiness"), "{error}");
+            assert!(process_is_gone(&pid_file)?, "helper still running");
             Ok(())
         }
 
@@ -4086,8 +3999,7 @@ mod renderer_viewer {
             let dir = tempfile::tempdir()?;
             let page = test_page(dir.path());
             let pid_file = dir.path().join("pid");
-            let mut ready = ready_json(&page, ReadyRoot::PageRoot)?;
-            ready["fontBytes"] = json!(mona_sans_woff2().len() - 1);
+            let ready = json!({ "kind": "dimensions", "height": 100 });
             let mut command = Command::new("/bin/sh");
             command.arg("-c").arg(format!(
                 "read first; echo $$ > '{}'; echo '{ready}'; sleep 5",
@@ -4105,7 +4017,7 @@ mod renderer_viewer {
             let Err(error) = accept_ready(helper) else {
                 panic!("a rejected ready should fail the non-tiled launch");
             };
-            assert!(error.to_string().contains("bundled font"), "{error}");
+            assert!(error.to_string().contains("readiness"), "{error}");
             assert!(process_is_gone(&pid_file)?, "helper still running");
             Ok(())
         }
@@ -4167,10 +4079,11 @@ mod renderer_viewer {
         #[test]
         fn a_helper_that_fails_to_take_the_page_is_reaped_and_unlisted() -> Result<()> {
             let root = tempfile::tempdir()?;
-            let page = test_page(root.path());
+            let mut page = test_page(root.path());
+            // Closing stdin makes the page write fail with EPIPE, as long as
+            // the page is larger than a pipe buffer.
+            page.html = "x".repeat(1 << 20);
             let pid_file = root.path().join("pid");
-            // Closing stdin makes the page write fail with EPIPE: the page
-            // carries the bundled font, far more than a pipe buffer holds.
             let mut command = Command::new("/bin/sh");
             command.arg("-c").arg(format!(
                 "echo $$ > '{}'; exec 0<&-; exec sleep 30",

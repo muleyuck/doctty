@@ -32,7 +32,7 @@ install -m 0755 "$ROOT/target/release/doctty-renderer" "$BUNDLE/doctty-renderer"
 install -m 0755 "$SWIFT_BIN" "$BUNDLE/doctty-webkit-swift"
 install -m 0644 "$ROOT/LICENSE" "$BUNDLE/LICENSE"
 
-# MIT, BSD, Apache-2.0 and OFL ask for their notices in binary copies too.
+# MIT, BSD and Apache-2.0 ask for their notices in binary copies too.
 # The Swift helper links only Apple's system frameworks.
 ASSETS="$ROOT/src/render/assets"
 {
@@ -57,13 +57,6 @@ starry-night (https://github.com/wooorm/starry-night)
 
 DOC
   cat "$ASSETS/starry-night-LICENSE"
-  cat <<'DOC'
-
-----------------------------------------------------------------------
-Mona Sans (https://github.com/github/mona-sans)
-
-DOC
-  cat "$ASSETS/fonts/MonaSans-OFL.txt"
   printf '\n\n'
   cargo about generate --locked --manifest-path "$ROOT/Cargo.toml" -c "$ROOT/about.toml" "$ROOT/about.hbs"
 } > "$BUNDLE/THIRD_PARTY_NOTICES.txt"
