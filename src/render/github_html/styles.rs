@@ -1,6 +1,5 @@
 use std::{path::Path, sync::OnceLock};
 
-use super::postprocess::HTML_SOURCE_CLASS;
 use crate::cli::Theme;
 
 static LIGHT_STYLES: OnceLock<String> = OnceLock::new();
@@ -23,8 +22,6 @@ fn build_theme_styles(theme_css: &str, theme_overrides: &str) -> String {
         "\n",
         COMMON_OVERRIDES,
         "\n",
-        html_source_css().as_str(),
-        "\n",
         source_file_css().as_str(),
         "\n",
         theme_overrides,
@@ -38,12 +35,6 @@ pub(super) const SOURCE_FILE_CLASS: &str = "doctty-source-file";
 fn source_file_css() -> String {
     format!(
         ".markdown-body .{SOURCE_FILE_CLASS} pre code {{\n  white-space: pre-wrap;\n  overflow-wrap: anywhere;\n}}"
-    )
-}
-
-fn html_source_css() -> String {
-    format!(
-        ".markdown-body .{HTML_SOURCE_CLASS} {{\n  white-space: pre-wrap;\n  overflow-wrap: break-word;\n  margin-bottom: 16px;\n}}"
     )
 }
 

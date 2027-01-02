@@ -2,28 +2,28 @@
 
 /// The first `len` bytes cannot start a tag anywhere, so callers keep them as
 /// text without scanning them again.
-pub(crate) struct NotATag {
-    pub(crate) len: usize,
+pub(super) struct NotATag {
+    pub(super) len: usize,
 }
 
 /// Byte offsets of the last `"` and `'` in the input. A quote opened there
 /// has nothing to close it, so it is read as an ordinary character; this
 /// keeps one unbalanced quote from swallowing the rest of the block.
 #[derive(Clone, Copy)]
-pub(crate) struct QuoteEnds {
+pub(super) struct QuoteEnds {
     double: Option<usize>,
     single: Option<usize>,
 }
 
 impl QuoteEnds {
-    pub(crate) fn of(html: &str) -> Self {
+    pub(super) fn of(html: &str) -> Self {
         Self {
             double: html.rfind('"'),
             single: html.rfind('\''),
         }
     }
 
-    pub(crate) fn skip(self, bytes: usize) -> Self {
+    pub(super) fn skip(self, bytes: usize) -> Self {
         Self {
             double: self.double.and_then(|at| at.checked_sub(bytes)),
             single: self.single.and_then(|at| at.checked_sub(bytes)),
@@ -40,12 +40,16 @@ impl QuoteEnds {
     }
 }
 
-/// Byte length of the comment at the start of `html`, read as browsers do:
-/// `<!-->` and `<!--->` close at once, `-->` or `--!>` closes it, and a
-/// comment left open runs to the end, which hides the rest of the block as
-/// github.com does.
-pub(crate) fn html_comment_len(html: &str) -> Option<usize> {
-    let body = html.strip_prefix("<!--")?;
+/// Byte length of the hidden markup at the start of `html`, read as browsers
+/// do. In a comment, `<!-->` and `<!--->` close at once, and `-->` or `--!>`
+/// closes it. Other markup that starts with `<!` or `<?`, such as
+/// `<!DOCTYPE html>`, ends at the first `>`. Markup left open runs to the
+/// end, which hides the rest of the block as github.com does.
+pub(super) fn hidden_markup_len(html: &str) -> Option<usize> {
+    let Some(body) = html.strip_prefix("<!--") else {
+        return (html.starts_with("<!") || html.starts_with("<?"))
+            .then(|| html.find('>').map_or(html.len(), |end| end + 1));
+    };
     let len = if body.starts_with('>') {
         1
     } else if body.starts_with("->") {
@@ -80,7 +84,7 @@ fn comment_end(body: &str) -> usize {
 /// Unlike a browser, an unquoted `<` ends the attempt, and callers skip the
 /// whole failed span: rescanning it from each stray `<` made stripping
 /// quadratic.
-pub(crate) fn html_tag_len(html: &str, quote_ends: QuoteEnds) -> Result<usize, NotATag> {
+pub(super) fn html_tag_len(html: &str, quote_ends: QuoteEnds) -> Result<usize, NotATag> {
     let rest = html.strip_prefix('<').ok_or(NotATag { len: 1 })?;
     let rest = rest.strip_prefix('/').unwrap_or(rest);
     if !rest.starts_with(|c: char| c.is_ascii_alphabetic()) {

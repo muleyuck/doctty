@@ -43,11 +43,11 @@ fn render(source: &str) -> String {
 
 #[test]
 fn keeps_code_and_html_blocks_nested_in_quotes_and_lists() {
-    let source = "> quote\n>\n> ```\n> code\n> ```\n>\n> <div>\n> <p>supported</p>\n> </div>\n\n- item\n\n  <ul>\n";
+    let source = "> quote\n>\n> ```\n> code\n> ```\n>\n> <div>\n> <p>supported</p>\n> </div>\n\n- item\n\n  <ul>\n  <li>x</li>\n  </ul>\n";
 
     assert_eq!(
         render(source),
-        "> quote\n>\n> ```\n> code\n> ```\n>\n> supported\n\n- item\n\n  <ul>\n"
+        "> quote\n>\n> ```\n> code\n> ```\n>\n> supported\n\n- item\n\n  - x\n"
     );
 }
 

@@ -1,14 +1,15 @@
-//! Raw HTML written in Markdown: which tags doctty supports, and how each
+//! Raw HTML written in Markdown: which tags doctty renders, and how each
 //! view shows them. The plain-text normalizer and the rich view both depend
-//! on this module and not on each other, so supporting a new tag changes
+//! on this module and not on each other, so rendering a new tag changes
 //! only this module.
 
+mod pieces;
 mod scan;
 mod tag;
 mod text;
 
 pub(crate) use self::{
-    scan::{NotATag, QuoteEnds, html_comment_len, html_tag_len},
-    tag::{ID_PREFIX, restore_raw_html_tag},
-    text::{InlineHtmlState, collect_inline_html, html_to_text, is_html_source_block},
+    pieces::{Piece, pieces},
+    tag::{ID_PREFIX, Tag},
+    text::{InlineHtmlState, collect_inline_html, html_to_text},
 };

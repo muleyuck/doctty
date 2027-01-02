@@ -2,72 +2,27 @@ use std::fmt;
 
 use comrak::html::escape;
 
-use crate::render::raw_html::{
-    NotATag, QuoteEnds, html_comment_len, html_tag_len, restore_raw_html_tag,
-};
+use crate::render::raw_html::{Piece, Tag, pieces};
 
-/// Writes the raw HTML of one `HtmlBlock` or `HtmlInline` node: tags doctty
-/// supports become sanitized markup, comments are hidden, and everything
-/// else shows as text.
+/// Writes the raw HTML of one `HtmlBlock` or `HtmlInline` node.
 pub(super) fn write_raw_html(output: &mut dyn fmt::Write, literal: &str) -> fmt::Result {
-    let quote_ends = QuoteEnds::of(literal);
-    let mut rest = literal;
-    while let Some(start) = rest.find('<') {
-        write_text(output, &rest[..start])?;
-        rest = &rest[start..];
-        if let Some(len) = html_comment_len(rest) {
-            rest = &rest[len..];
-            continue;
-        }
-        let len = match html_tag_len(rest, quote_ends.skip(literal.len() - rest.len())) {
-            Ok(len) => {
-                match restore_raw_html_tag(&rest[..len]) {
-                    Some((_, html)) => output.write_str(&html)?,
-                    None => escape(output, &rest[..len])?,
-                }
-                len
-            }
-            Err(NotATag { len }) => {
-                write_text(output, &rest[..len])?;
-                len
-            }
-        };
-        rest = &rest[len..];
-    }
-    write_text(output, rest)
-}
-
-/// Escapes text between tags, keeping character references such as `&nbsp;`
-/// for the browser to decode.
-fn write_text(output: &mut dyn fmt::Write, text: &str) -> fmt::Result {
-    let mut rest = text;
-    while let Some(at) = rest.find('&') {
-        escape(output, &rest[..at])?;
-        let reference_len = character_reference_len(&rest[at + 1..]).map_or(0, |len| len + 1);
-        if reference_len == 0 {
-            output.write_str("&amp;")?;
-            rest = &rest[at + 1..];
-        } else {
-            output.write_str(&rest[at..at + reference_len])?;
-            rest = &rest[at + reference_len..];
+    for piece in pieces(literal) {
+        match piece {
+            Piece::Text(text) => escape(output, &htmlize::unescape(text))?,
+            Piece::Tag(tag) => write_tag(output, &tag)?,
         }
     }
-    escape(output, rest)
+    Ok(())
 }
 
-/// Length of the reference after a `&`, such as `nbsp;`, `#160;` or `#xA0;`.
-fn character_reference_len(text: &str) -> Option<usize> {
-    let (prefix_len, is_digit): (usize, fn(char) -> bool) =
-        if text.starts_with("#x") || text.starts_with("#X") {
-            (2, |c| c.is_ascii_hexdigit())
-        } else if text.starts_with('#') {
-            (1, |c| c.is_ascii_digit())
-        } else {
-            (0, |c| c.is_ascii_alphanumeric())
-        };
-    let body = &text[prefix_len..];
-    let end = body.find(|c| !is_digit(c))?;
-    (end > 0 && body[end..].starts_with(';')).then_some(prefix_len + end + 1)
+fn write_tag(output: &mut dyn fmt::Write, tag: &Tag) -> fmt::Result {
+    write!(output, "<{}{}", if tag.open { "" } else { "/" }, tag.name)?;
+    for (name, value) in &tag.attributes {
+        write!(output, " {name}=\"")?;
+        escape(output, value)?;
+        output.write_str("\"")?;
+    }
+    output.write_str(">")
 }
 
 #[cfg(test)]
@@ -92,18 +47,20 @@ mod tests {
     }
 
     #[test]
-    fn supported_tags_become_markup_and_others_stay_text() {
+    fn tags_become_markup_or_are_ignored_or_stay_text() {
         assert_eq!(
-            raw_html(r#"<p align="center"><sub>x</sub> <mark>m</mark> <b onclick="y">b</b></p>"#),
-            r#"<p align="center"><sub>x</sub> &lt;mark&gt;m&lt;/mark&gt; &lt;b onclick=&quot;y&quot;&gt;b</b></p>"#
+            raw_html(
+                r#"<p align="center"><sub>x</sub> <font>m</font> <b onclick="y">b</b> <style></p>"#
+            ),
+            r#"<p align="center"><sub>x</sub> m <b>b</b> &lt;style&gt;</p>"#
         );
     }
 
     #[test]
-    fn character_references_stay_and_bare_ampersands_are_escaped() {
+    fn character_references_are_decoded_and_the_text_is_escaped() {
         assert_eq!(
             raw_html("<p>a&nbsp;b &#60; &#xA0; AT&T &; &#x; &#12a;</p>"),
-            "<p>a&nbsp;b &#60; &#xA0; AT&amp;T &amp;; &amp;#x; &amp;#12a;</p>"
+            "<p>a\u{a0}b &lt; \u{a0} AT&amp;T &amp;; &amp;#x; \u{c}a;</p>"
         );
     }
 

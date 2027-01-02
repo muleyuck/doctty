@@ -4,6 +4,7 @@ use doctty::{
     render::{
         github_html::{build_github_html, build_github_page},
         markdown::parse_document,
+        text::render_plain_text,
     },
 };
 
@@ -242,10 +243,10 @@ fn github_html_restores_supported_raw_html_but_keeps_scripts_escaped() {
     .unwrap_or_else(|error| panic!("html should render: {error}"));
 
     assert!(html.contains(
-        r#"<div align="center">hi<br/><sub>fine</sub><a href="https://example.com">link</a></div>"#
+        r#"<div align="center">hi<br><sub>fine</sub><a href="https://example.com">link</a></div>"#
     ));
     assert!(!html.contains("<script>window.evil = true</script>"));
-    assert!(html.contains("&#60;script&#62;window.evil = true&#60;/script&#62;"));
+    assert!(html.contains("&lt;script&gt;window.evil = true&lt;/script&gt;"));
 }
 
 #[test]
@@ -348,7 +349,7 @@ fn github_html_decodes_double_escaped_entities_inside_restored_raw_html() {
     )
     .unwrap_or_else(|error| panic!("html should render: {error}"));
 
-    assert!(html.contains(r#"<a href="https://example.com/one">one</a>&nbsp;<a href="https://example.com/two">two</a>"#));
+    assert!(html.contains("<a href=\"https://example.com/one\">one</a>\u{a0}<a href=\"https://example.com/two\">two</a>"));
     assert!(!html.contains("&amp;nbsp;"));
 }
 
@@ -428,15 +429,145 @@ fn github_html_keeps_text_in_formulas_as_text() {
 }
 
 #[test]
-fn github_html_shows_unsupported_tags_as_source() {
-    let source = "Press <mark>Ctrl</mark>.\n\n<table><tr><td>x</td></tr></table>\n";
+fn github_html_ignores_unsupported_tags_and_shows_their_content() {
+    let html = render(
+        "a <font color=\"red\">red **b**</font> z\n\n<div>\n<font size=\"4\">\n  <b>x</b></font><!DOCTYPE html><?php y ?><svg><text>t</text></svg>\n</div>\n\n<font size=\"4\">\n\nHello\n\n</font>\n",
+    );
 
+    assert!(html.contains("<p>a red <strong>b</strong> z</p>"), "{html}");
+    assert!(html.contains("<div>\n\n  <b>x</b>t\n</div>"), "{html}");
+    assert!(html.contains("<p>Hello</p>"), "{html}");
+}
+
+#[test]
+fn github_html_shows_tags_that_are_not_safe_to_ignore_as_text() {
+    for name in [
+        "title",
+        "textarea",
+        "style",
+        "xmp",
+        "iframe",
+        "noembed",
+        "noframes",
+        "script",
+        "PLAINTEXT",
+    ] {
+        let html = render(&format!("<div><{name} a=\"1\">x <b>y</b></{name}></div>\n"));
+        let expected =
+            format!("<div>&lt;{name} a=&quot;1&quot;&gt;x <b>y</b>&lt;/{name}&gt;</div>");
+        assert!(html.contains(&expected), "{html}");
+    }
+}
+
+#[test]
+fn github_html_drops_unsafe_urls_however_they_are_written() {
+    for url in [
+        "javascript:x",
+        " JavaScript:x",
+        "javascript&colon;x",
+        "data:image/png;base64,AA",
+        "data&#58;image/png;base64,AA",
+        "file:///etc/x.png",
+        "file:/etc/x.png",
+    ] {
+        for (source, expected) in [
+            (format!("<a href=\"{url}\">x</a>"), "<a>x</a>"),
+            (
+                format!("<a href=\"{url}\" href=\"https://x.dev\">x</a>"),
+                "<a>x</a>",
+            ),
+            (format!("<img src=\"{url}\">"), "<img>"),
+            (format!("<source srcset=\"{url} 1x\">"), "<source>"),
+            (
+                format!("<source srcset=\"a.png 1x&#44; {url} 2x\">"),
+                "<source>",
+            ),
+        ] {
+            let html = render(&format!("<p>{source}</p>\n"));
+            assert!(html.contains(&format!("<p>{expected}</p>")), "{source}");
+        }
+    }
+    // In `srcset`, white space would end the URL.
+    for url in ["java&Tab;script:x", "da&#9;ta:image/png;base64,AA"] {
+        let html = render(&format!(
+            "<p><a href=\"{url}\">x</a><img src=\"{url}\"></p>\n"
+        ));
+        assert!(html.contains("<p><a>x</a><img></p>"), "{url}");
+    }
+}
+
+/// The text of the page for `source`, without white space.
+fn visible_text(source: &str) -> String {
     let html = render(source);
+    let body = html
+        .split_once("<article")
+        .and_then(|(_, rest)| rest.split_once('>'))
+        .and_then(|(_, rest)| rest.rsplit_once("</article>"))
+        .map_or_else(|| panic!("no article in {html}"), |(body, _)| body);
+    let text: String = body
+        .split('<')
+        .map(|part| part.split_once('>').map_or(part, |(_, text)| text))
+        .collect();
+    without_spaces(&htmlize::unescape(text.as_str()))
+}
 
-    assert!(html.contains("&lt;mark&gt;Ctrl&lt;/mark&gt;"));
-    assert!(html.contains(
-        "&#60;table&#62;&#60;tr&#62;&#60;td&#62;x&#60;/td&#62;&#60;/tr&#62;&#60;/table&#62;"
-    ));
+fn without_spaces(text: &str) -> String {
+    text.split_whitespace().collect()
+}
+
+#[test]
+fn both_views_show_the_same_text_of_raw_html() {
+    for html in [
+        "a <font>b</font> <!-- c > d --> <mark>e</mark>",
+        "a <?b ><b>c</b> &amp; ?> d",
+        "a <![CDATA[b > <b>c</b>]]> d",
+        "a <!DOCTYPE b> c",
+        "a <script>b &lt; <b>c</b></script> d",
+        "a <a href=\"javascript:b\" href=\"https://c.dev\">d</a> e",
+        "a <DIV><B class='b>'>c</B></DIV></p></span> d",
+        "&copy &#65 &amp b &am<b>p;</b> &nbsp;c &#38;lt;",
+        "a < b <2 </ c <d e",
+        "a <g-h i>b</g-h>",
+        "<pre>\n a <b>b</b>\n</pre>",
+    ] {
+        // Inside a paragraph, and as an HTML block.
+        for source in [format!("x {html}\n"), format!("<div>\nx {html}\n</div>\n")] {
+            let document = parse_document("a.md".into(), &source)
+                .unwrap_or_else(|error| panic!("document should parse: {error}"));
+            let plain = render_plain_text(&document, Theme::Dark, MermaidMode::Disabled);
+            assert_eq!(visible_text(&source), without_spaces(&plain), "{source}");
+        }
+    }
+}
+
+#[test]
+fn github_html_keeps_the_tags_and_attributes_that_github_keeps() {
+    for (source, expected) in [
+        (
+            "<ul><li>a</li></ul><ol start=\"3\" class=\"x\"><li value=\"7\">b</li></ol>",
+            "<ul><li>a</li></ul><ol start=\"3\"><li value=\"7\">b</li></ol>",
+        ),
+        (
+            "<div><del>a</del> <mark>b</mark> <ruby>c<rt>d</rt></ruby></div>",
+            "<div><del>a</del> <mark>b</mark> <ruby>c<rt>d</rt></ruby></div>",
+        ),
+        (
+            "<DIV ALIGN=\"center\" onclick=\"x\"><B style=\"color:red\">a</B></br></DIV>",
+            "<div align=\"center\"><b>a</b></br></div>",
+        ),
+        (
+            "<p><img src=\"javascript:x\" alt=\"A\"><img src=\"a.png\" align=\"right\"></p>",
+            "<p><img alt=\"A\"><img src=\"a.png\" align=\"right\"></p>",
+        ),
+        ("<p><a href=\"javascript:x\">a</a></p>", "<p><a>a</a></p>"),
+        (
+            "<picture><source srcset=\"javascript:x\"></picture>",
+            "<picture><source></picture>",
+        ),
+    ] {
+        let html = render(&format!("{source}\n"));
+        assert!(html.contains(expected), "{source}\n{html}");
+    }
 }
 
 #[test]
@@ -463,20 +594,6 @@ fn github_html_hides_comments_like_github() {
     assert!(!html.contains("zqhide"), "{html}");
 }
 
-#[test]
-fn github_html_shows_a_mixed_html_block_whole_as_source_with_its_line_breaks() {
-    let source = "<div align=\"center\">\n  <img src=\"a.png\" alt=\"A\">\n  <mark>note\n    indented</mark>\n  &copy;\n</div>\n\n<p align=\"center\">ok</p>\n";
-
-    let html = render(source);
-
-    assert!(html.contains(
-        "<div class=\"doctty-html-source\">&#60;div align=&#34;center&#34;&#62;\n  &#60;img src=&#34;a.png&#34; alt=&#34;A&#34;&#62;\n  &#60;mark&#62;note\n    indented&#60;/mark&#62;\n  &#38;copy;\n&#60;/div&#62;</div>"
-    ));
-    assert!(!html.contains("<img src=\"a.png\""));
-    assert!(html.contains(r#"<p align="center">ok</p>"#));
-    assert!(html.contains(".markdown-body .doctty-html-source {\n  white-space: pre-wrap;"));
-}
-
 /// Rich-view HTML for `source`, in the dark theme with Mermaid disabled.
 fn render(source: &str) -> String {
     build_github_html(
@@ -496,14 +613,7 @@ fn github_html_does_not_read_a_longer_tag_name_as_a_supported_one() {
 
     assert!(!html.contains("<img src=\"a.png\""));
     assert!(!html.contains("<a href=\"https://example.com\">"));
-    assert!(html.contains("&lt;img-foo"));
-}
-
-#[test]
-fn github_html_drops_the_line_ending_of_a_crlf_source_block() {
-    let html = render("<?x ?>\r\n\r\npara\r\n");
-
-    assert!(html.contains("<div class=\"doctty-html-source\">&#60;?x ?&#62;</div>"));
+    assert!(html.contains("<p>x  y</p>"), "{html}");
 }
 
 #[test]
@@ -515,8 +625,7 @@ fn github_html_restores_common_readme_inline_tags() {
     assert!(html.contains(
         r#"<p><b>a</b><strong>b</strong><em>c</em><i>d</i><code>e</code><kbd>f</kbd></p>"#
     ));
-    assert!(html.contains("Press <kbd>Ctrl</kbd> or "));
-    assert!(html.contains("&lt;b class=&quot;x&quot;&gt;y</b>"));
+    assert!(html.contains("Press <kbd>Ctrl</kbd> or <b>y</b>."));
 }
 
 #[test]
@@ -540,17 +649,17 @@ fn github_html_writes_attribute_values_between_double_quotes() {
     );
 
     assert!(html.contains(
-        r#"x <img src="a.png" width="100" alt="A &quot; onerror=&quot;x" /> <a href="LICENSE">MIT</a>"#
+        r#"x <img src="a.png" width="100" alt="A &quot; onerror=&quot;x"> <a href="LICENSE">MIT</a>"#
     ));
     // The two views agree on where a tag ends and which spaces it holds.
     let cases = [
         (
             "x <a href=\"https://x.dev\" title=\"A>B\">y</a>",
-            "x <a href=\"https://x.dev\">y</a>",
+            "x <a href=\"https://x.dev\" title=\"A&gt;B\">y</a>",
         ),
         (
             "x <img alt='a > b' src=a.png>",
-            r#"x <img src="a.png" alt="a &gt; b" />"#,
+            r#"x <img alt="a &gt; b" src="a.png">"#,
         ),
         ("x <a href=a\u{a0}>y</a>", "x <a href=\"a\u{a0}\">y</a>"),
     ];
@@ -559,7 +668,7 @@ fn github_html_writes_attribute_values_between_double_quotes() {
         assert!(html.contains(expected), "{source}");
     }
     assert!(html.contains(r#"<a id="user-content-top"></a>"#));
-    assert!(html.contains("<hr/>"));
+    assert!(html.contains("<hr>"));
 }
 
 #[test]

@@ -157,25 +157,27 @@ directory is not committed.
 
 doctty uses [Comrak](https://github.com/kivikakk/comrak) for Markdown parsing and supports common [GitHub Flavored Markdown](https://github.github.com/gfm/) features such as tables, task lists, footnotes and callouts, as well as math and optional Mermaid diagrams. Rendering can differ from GitHub in edge cases.
 
-Raw HTML is rendered only for the tags doctty supports, in both the rich view and plain-text output:
+Raw HTML follows what GitHub does, in both the rich view and plain-text output:
 
-- An HTML block is rendered only when every tag in it is supported. An HTML block is raw HTML at the start of a line, as CommonMark defines it: most end at the next blank line, while one that starts with a comment or with `<script>`, `<pre>`, `<style>` or `<textarea>` ends on the line that closes it. If it holds any other tag, the whole block is shown as written in the Markdown source, line breaks and indentation included.
-- Inside a paragraph, each HTML tag is judged on its own: supported tags are rendered, and other tags are shown as written.
-- HTML comments are hidden.
+- The tags in the table below are rendered. Only a fixed set of their attributes is kept, such as `align`, `width`, `href`, `src` and `id`; others, such as `style` and `onclick`, are ignored.
+- `<script>`, `<style>`, `<iframe>`, `<title>`, `<textarea>`, `<xmp>`, `<noembed>`, `<noframes>` and `<plaintext>` are shown as written.
+- Any other tag is ignored, and its content is shown. HTML tables are not rendered yet, so they fall under this rule.
+- HTML comments, `<!DOCTYPE>` and `<?…?>` are hidden.
+- A link or image whose URL is not safe loses its URL. Safe URLs are relative ones, `http`, `https` and `mailto`.
 
 | Tag | Plain-text output |
 |-----|-------------------|
-| `<div>`, `<p>`, `<h1>`–`<h6>`, `<details>`, `<summary>` | Their text on separate lines |
+| `<div>`, `<p>`, `<h1>`–`<h6>`, `<details>`, `<summary>`, `<section>`, `<blockquote>`, `<ul>`, `<ol>`, `<dl>`, `<dt>`, `<dd>` | Their text on separate lines |
+| `<li>` | Its text on a line that starts with `- ` |
+| `<pre>` | Its text with its line breaks and spaces |
 | `<br>` | Line break (a space inside Markdown headings and table cells) |
 | `<hr>` | `---` on its own line |
 | `<a href>` | Link text followed by `<url>`, like a Markdown link |
 | `<img>` | Shown as an image when it is the only content of its block; otherwise its alt text |
 | `<b>`, `<strong>` | Their text, like Markdown `**bold**` |
 | `<em>`, `<i>` | Their text, like Markdown `*italic*` |
-| `<code>`, `<kbd>` | Their text, like a Markdown `` `code` `` span |
-| `<a>` without `href`, `<picture>`, `<source>`, `<span>`, `<sub>`, `<sup>` | Their text |
-
-Tags are supported only with lower-case names and safe URLs: relative ones, `http`, `https` and `mailto`. `<b>`, `<strong>`, `<em>`, `<i>`, `<code>` and `<kbd>` are supported only without attributes. HTML entities in supported HTML are decoded.
+| `<code>`, `<kbd>`, `<samp>`, `<tt>` | Their text, like a Markdown `` `code` `` span |
+| `<a>` without `href`, `<picture>`, `<source>`, `<span>`, `<sub>`, `<sup>`, `<del>`, `<s>`, `<strike>`, `<ins>`, `<mark>`, `<q>`, `<var>`, `<ruby>`, `<rt>`, `<rp>` | Their text |
 
 ## Contributing
 

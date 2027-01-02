@@ -13,7 +13,7 @@ use crate::{
     render::{
         markdown::first_link,
         markdown_pipeline::{gfm_options, keep_image_shortcodes_as_text},
-        raw_html::{ID_PREFIX, is_html_source_block},
+        raw_html::ID_PREFIX,
         source_file::extension,
     },
 };
@@ -34,7 +34,6 @@ use self::{
     code_block::{info_lang, write_code_block},
     math::{MathPlacement, holds_only_display_math, placement_of, write_math},
     mermaid::replace_mermaid_code_blocks,
-    postprocess::write_html_source_block,
     raw_html::write_raw_html,
     styles::{SOURCE_FILE_CLASS, directory_url, theme_styles},
 };
@@ -74,11 +73,7 @@ create_formatter!(GithubHtmlFormatter, {
     NodeValue::HtmlBlock(ref block) => |context, entering| {
         if entering {
             context.cr()?;
-            if is_html_source_block(&block.literal) {
-                write_html_source_block(context, &block.literal)?;
-            } else {
-                write_raw_html(context, &block.literal)?;
-            }
+            write_raw_html(context, &block.literal)?;
             context.cr()?;
         }
     },
