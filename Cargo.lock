@@ -330,7 +330,7 @@ dependencies = [
  "num-traits",
  "pastey",
  "rayon",
- "thiserror 2.0.31",
+ "thiserror 2.0.32",
  "v_frame",
  "y4m",
 ]
@@ -877,7 +877,7 @@ dependencies = [
  "signal-hook 0.4.7",
  "syntect",
  "tempfile",
- "thiserror 2.0.31",
+ "thiserror 2.0.32",
  "tracing",
  "tracing-subscriber",
 ]
@@ -2379,7 +2379,7 @@ dependencies = [
  "rand 0.9.5",
  "rand_chacha 0.9.0",
  "simd_helpers",
- "thiserror 2.0.31",
+ "thiserror 2.0.32",
  "v_frame",
  "wasm-bindgen",
 ]
@@ -2892,7 +2892,7 @@ dependencies = [
  "serde",
  "serde_derive",
  "serde_json",
- "thiserror 2.0.31",
+ "thiserror 2.0.32",
  "walkdir",
  "yaml-rust",
 ]
@@ -2943,11 +2943,11 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "2.0.31"
+version = "2.0.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "57fbff919f794f6ba95147b59dae8081ef492bc1074df2c8b37ce353e448a76c"
+checksum = "9e8694ddce8283bcba300341399ee0ec1700ca7765170f9b03f85e5ec829a35c"
 dependencies = [
- "thiserror-impl 2.0.31",
+ "thiserror-impl 2.0.32",
 ]
 
 [[package]]
@@ -2963,9 +2963,9 @@ dependencies = [
 
 [[package]]
 name = "thiserror-impl"
-version = "2.0.31"
+version = "2.0.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "297f3dfdf5dc109245ee931890ac18b1c6f7402c64f9d30f011c9130f85afe1e"
+checksum = "dfb610aeb9fc84e5366be6490386efb0ea1525a3a194ddb143c6b2bfe6478a79"
 dependencies = [
  "proc-macro2",
  "quote",
