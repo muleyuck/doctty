@@ -309,6 +309,26 @@ fn github_html_uses_viewport_relative_article_width() {
 }
 
 #[test]
+fn github_html_has_no_wrapper_that_raw_html_can_close() {
+    let html = render("x\n");
+    let wrappers: Vec<_> = html
+        .split_once("<body>")
+        .and_then(|(_, body)| body.split_once("<p>x</p>"))
+        .map_or_else(|| panic!("no paragraph in {html}"), |(before, _)| before)
+        .split('<')
+        .skip(1)
+        .filter_map(|tag| tag.split([' ', '>']).next())
+        .collect();
+
+    assert!(wrappers.contains(&"article"), "{wrappers:?}");
+    for name in wrappers {
+        let end_tag = format!("</{name}>");
+        let html = render(&format!("{end_tag}\n\nx {end_tag}\n"));
+        assert_eq!(html.matches(&end_tag).count(), 1, "{end_tag}");
+    }
+}
+
+#[test]
 fn github_html_leaves_the_align_attribute_to_the_browser() {
     // `text-align: center` would center the text of a table's cells and not
     // the table, unlike what browsers do for `<div align="center">`.
